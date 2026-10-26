@@ -2,6 +2,7 @@
 import Foundation
 import Network
 import SwiftUI
+import UserNotifications
 
 // 连点 (iOS only; Android has its own). iOS lets no app tap another app, so the Mac taps: it holds the developer link to
 // this iPhone (on Wi-Fi straight over Tailscale, on 4G through the Redmi on this iPhone's hotspot) and sends touches
@@ -36,8 +37,25 @@ public struct ClickerReply: Decodable, Sendable {
 }
 
 public enum ClickerLink {
-    /// The Mac (macbook-air) on his tailnet.
-    static let host = NWEndpoint.Host("100.110.87.36")
+    private static func configured(_ defaultsKey: String, infoKey: String) -> String {
+        if let v = UserDefaults.standard.string(forKey: defaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !v.isEmpty {
+            return v
+        }
+        if let v = (Bundle.main.object(forInfoDictionaryKey: infoKey) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !v.isEmpty, !v.hasPrefix("$(") {
+            return v
+        }
+        return ""
+    }
+
+    /// The Mac on tailnet, read from UserDefaults ("clicker.host") or Info.plist ("ArkClickerHost").
+    static var hostString: String { configured("clicker.host", infoKey: "ArkClickerHost") }
+    static var host: NWEndpoint.Host? {
+        let h = hostString
+        return h.isEmpty ? nil : NWEndpoint.Host(h)
+    }
     static let port = NWEndpoint.Port(rawValue: 8941)!
 
     public static func send(_ request: [String: Any], timeout: TimeInterval = 12) async throws -> ClickerReply {
@@ -48,6 +66,7 @@ public enum ClickerLink {
 
     /// Sends `line`, reads up to the newline the Mac ends its answer with.
     private static func exchange(_ line: Data, timeout: TimeInterval) async throws -> Data {
+        guard let host else { throw ClickerError.unconfigured }
         let conn = NWConnection(host: host, port: port, using: .tcp)
         let box = ReplyBox()
         return try await withCheckedThrowingContinuation { cont in
@@ -82,11 +101,12 @@ public enum ClickerLink {
 }
 
 enum ClickerError: LocalizedError {
-    case timeout, closed
+    case timeout, closed, unconfigured
     var errorDescription: String? {
         switch self {
         case .timeout: "电脑没回话（电脑关着，或手机没连上 Tailscale）"
         case .closed: "电脑断开了"
+        case .unconfigured: "未配置电脑地址（clicker.host）"
         }
     }
 }
@@ -119,6 +139,7 @@ private final class ReplyBox: @unchecked Sendable {
 /// 手机 › 连点: where on the game's picture to tap and how fast, set here; started and stopped from the game by the
 /// AssistiveTouch button running the 「连点开关」 shortcut (Darwin/Sources/ClickerIntents.swift).
 struct ClickerPage: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var reply: ClickerReply?
     @State private var picture: UIImage?
     @State private var area = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
@@ -168,8 +189,14 @@ struct ClickerPage: View {
         }
         .navigationTitle("连点")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task {
+            await load()
+            await ClickerNotice.ask()
+        }
         .refreshable { await load() }
+        // Back from the game (where the AssistiveTouch button just saved a new picture), the page is still on screen,
+        // so .task doesn't run again: fetch on becoming active, as Mail and Weather refresh when brought back.
+        .onChange(of: scenePhase) { _, phase in if phase == .active && loaded { Task { await load() } } }
         .onChange(of: hz) { _, _ in if loaded { Task { await save() } } }
     }
 
@@ -235,6 +262,26 @@ struct ClickerPage: View {
     private func save() async {
         let rect = [area.minX, area.minY, area.maxX, area.maxY]
         if let r = try? await ClickerLink.send(["cmd": "set", "rect": rect, "hz": hz]) { reply = r }
+    }
+}
+/// The banner the 「连点：记下这屏画面」 shortcut shows when it's done. iOS shows a shortcut's own result in the Dynamic
+/// Island, but not over a full-screen game, which is where he runs it (10-26: 「在游戏内双击那个悬浮球没有显示是否成功」);
+/// a notification banner does show there.
+public enum ClickerNotice {
+    /// Asks once, from the 连点 page, so the shortcut can post later without the App in front.
+    static func ask() async {
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+    }
+
+    /// Posts `title` as a banner (nothing shows if he turned notifications off for the App).
+    public static func post(_ title: String, _ body: String) async {
+        let center = UNUserNotificationCenter.current()
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        // One banner at a time: a new picture replaces the last one in Notification Center.
+        center.removeDeliveredNotifications(withIdentifiers: ["clicker-shot"])
+        try? await center.add(UNNotificationRequest(identifier: "clicker-shot", content: content, trigger: nil))
     }
 }
 #endif
