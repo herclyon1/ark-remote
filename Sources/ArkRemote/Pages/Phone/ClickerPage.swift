@@ -57,16 +57,62 @@ public enum ClickerLink {
         return h.isEmpty ? nil : NWEndpoint.Host(h)
     }
     static let port = NWEndpoint.Port(rawValue: 8941)!
+    /// The backup way to the Mac when the tailnet path does not open: an ntfy mailbox the Mac listens on
+    /// (ios_clicker.py `ntfy_listen`, ARK_CLICKER_TOPIC in ~/.config/ark/push.env); its answers come back on `<topic>-r`.
+    /// 10-27 10:30-11:1x his iPhone's Tailscale showed connected and answered nothing, so every press timed out.
+    static var ntfyTopic: String { configured("clicker.topic", infoKey: "ArkClickerTopic") }
+    /// A tailnet connection not up by then is taken as down and the same command goes by ntfy instead. Once the
+    /// connection is up the answer is waited for in full: a slow answer (a picture) must not be done twice.
+    static let connectTimeout: TimeInterval = 2.5
 
     public static func send(_ request: [String: Any], timeout: TimeInterval = 12) async throws -> ClickerReply {
+        var request = request
+        // The Mac does one id once (ios_clicker.py `answer_once`), so a command that reaches it both ways still
+        // toggles once.
+        let id = UUID().uuidString
+        request["id"] = id
+        request["ts"] = Int(Date().timeIntervalSince1970)
         let line = try JSONSerialization.data(withJSONObject: request) + Data("\n".utf8)
-        let data = try await exchange(line, timeout: timeout)
-        return try JSONDecoder().decode(ClickerReply.self, from: data)
+        do {
+            let data = try await exchange(line, timeout: timeout)
+            return try JSONDecoder().decode(ClickerReply.self, from: data)
+        } catch ClickerError.unreachable where request["cmd"] as? String != "getshot" {
+            // getshot's picture is larger than one ntfy message (4 KB).
+            return try await viaNtfy(request, id: id, timeout: timeout)
+        }
     }
 
-    /// Sends `line`, reads up to the newline the Mac ends its answer with.
+    /// Posts the command to the mailbox, then holds one streaming read of the answer mailbox (ntfy pushes each
+    /// message down it as it arrives, starting from `since`) until the answer with this id comes.
+    private static func viaNtfy(_ request: [String: Any], id: String, timeout: TimeInterval) async throws -> ClickerReply {
+        let topic = ntfyTopic
+        guard !topic.isEmpty,
+              let postURL = URL(string: "https://ntfy.sh/\(topic)"),
+              let answersURL = URL(string: "https://ntfy.sh/\(topic)-r/json?since=\(Int(Date().timeIntervalSince1970) - 2)") else {
+            throw ClickerError.unconfigured
+        }
+        var post = URLRequest(url: postURL, timeoutInterval: 8)
+        post.httpMethod = "POST"
+        post.httpBody = try JSONSerialization.data(withJSONObject: request)
+        _ = try await URLSession.shared.data(for: post)
+        // timeoutInterval is the longest silence on the stream: the answer comes within seconds or not at all.
+        let answers = URLRequest(url: answersURL,
+                                 timeoutInterval: timeout)
+        let (stream, _) = try await URLSession.shared.bytes(for: answers)
+        for try await row in stream.lines {
+            guard let event = try? JSONSerialization.jsonObject(with: Data(row.utf8)) as? [String: Any],
+                  let message = (event["message"] as? String)?.data(using: .utf8),
+                  let answer = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
+                  answer["id"] as? String == id else { continue }
+            return try JSONDecoder().decode(ClickerReply.self, from: message)
+        }
+        throw ClickerError.timeout
+    }
+
+    /// Sends `line`, reads up to the newline the Mac ends its answer with. Throws `unreachable` when the connection
+    /// does not open within `connectTimeout`.
     private static func exchange(_ line: Data, timeout: TimeInterval) async throws -> Data {
-        guard let host else { throw ClickerError.unconfigured }
+        guard let host else { throw ClickerError.unreachable }
         let conn = NWConnection(host: host, port: port, using: .tcp)
         let box = ReplyBox()
         return try await withCheckedThrowingContinuation { cont in
@@ -74,15 +120,19 @@ public enum ClickerLink {
             conn.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
+                    box.opened()
                     conn.send(content: line, completion: .contentProcessed { error in
                         if let error { box.finish(conn, .failure(error)) } else { receive(conn, box) }
                     })
                 case .failed(let error), .waiting(let error):
-                    box.finish(conn, .failure(error))
+                    box.finish(conn, .failure(box.isOpen ? error : ClickerError.unreachable))
                 default: break
                 }
             }
             conn.start(queue: .global())
+            DispatchQueue.global().asyncAfter(deadline: .now() + connectTimeout) {
+                if !box.isOpen { box.finish(conn, .failure(ClickerError.unreachable)) }
+            }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                 box.finish(conn, .failure(ClickerError.timeout))
             }
@@ -101,12 +151,13 @@ public enum ClickerLink {
 }
 
 enum ClickerError: LocalizedError {
-    case timeout, closed, unconfigured
+    case timeout, closed, unreachable, unconfigured
     var errorDescription: String? {
         switch self {
-        case .timeout: "电脑没回话（电脑关着，或手机没连上 Tailscale）"
+        case .timeout: "电脑没回话（Tailscale 连不上，备用通道也没等到回话：电脑关着或没联网）"
         case .closed: "电脑断开了"
-        case .unconfigured: "未配置电脑地址（clicker.host）"
+        case .unreachable: "经 Tailscale 连不上电脑"
+        case .unconfigured: "未配置电脑地址或备用通道（clicker.host / clicker.topic）"
         }
     }
 }
@@ -116,7 +167,11 @@ private final class ReplyBox: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
     private var resumed = false
+    private var open = false
     var cont: CheckedContinuation<Data, Error>?
+
+    var isOpen: Bool { lock.withLock { open } }
+    func opened() { lock.withLock { open = true } }
 
     func add(_ data: Data) { lock.withLock { buffer.append(data) } }
 
