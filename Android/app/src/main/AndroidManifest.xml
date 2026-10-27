@@ -49,6 +49,19 @@
                 <data android:scheme="https" android:host="herclyon1.github.io" android:pathPrefix="/maa/" />
             </intent-filter>
         </activity>
+        <!-- 格子测速 (GridTest.kt): arkremote://grid, the full-screen home-screen timing page the Mac opens with adb -->
+        <activity
+            android:name=".GridTestActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="arkremote" android:host="grid" />
+            </intent-filter>
+        </activity>
         <!-- PackageInstaller session results for the in-app update (AppUpdater.kt) -->
         <receiver
             android:name=".UpdateStatusReceiver"
