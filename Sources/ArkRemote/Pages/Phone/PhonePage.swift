@@ -153,6 +153,10 @@ struct PhonePage: View {
             Button("蓝牙连点") {
                 if let url = URL(string: "arkremote://btmouse") { openURL(url) }
             }
+            // 触控板 (10-29, Android/app/src/main/kotlin/Touchpad.kt): the Redmi as the iPhone's multi-finger touchpad
+            Button("触控板") {
+                if let url = URL(string: "arkremote://touchpad") { openURL(url) }
+            }
         } header: {
             Text("玩游戏")
         } footer: {

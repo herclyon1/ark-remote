@@ -7,6 +7,8 @@
 
     <!-- permissions needed for using the internet or an embedded WebKit browser -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 触控板 starts tp_redmi.py in Termux (RUN_COMMAND; granted with pm grant, Termux allow-external-apps) -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <!-- ConnectivityManager.registerDefaultNetworkCallback / activeNetwork (Main.kt: the offline indicator) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- in-app update (AppUpdater.kt): PackageInstaller sessions need REQUEST_INSTALL_PACKAGES; with
@@ -71,6 +73,20 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="arkremote" android:host="grid" />
+            </intent-filter>
+        </activity>
+        <!-- 触控板 (Touchpad.kt): 手机 › 触控板 (arkremote://touchpad), the Redmi as the iPhone's multi-finger touchpad -->
+        <activity
+            android:name=".TouchpadActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="arkremote" android:host="touchpad" />
             </intent-filter>
         </activity>
         <!-- 蓝牙连点 (BtMouse.kt): 手机 › 蓝牙连点 (arkremote://btmouse) opens its screen and turns the mouse on -->
