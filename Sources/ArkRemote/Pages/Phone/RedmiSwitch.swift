@@ -11,17 +11,20 @@ public enum RedmiSwitch {
     nonisolated(unsafe) static let service = CBUUID(string: "7a3c0001-5b1e-4c8e-9f6a-2d1e0c0a11e1")
     nonisolated(unsafe) static let command = CBUUID(string: "7a3c0002-5b1e-4c8e-9f6a-2d1e0c0a11e1")
     // He plays one game and taps one place in it (10-29: 「两边都是固定的」, ten-odd taps a second, roughly anywhere
-    // in the box): the dialogue box he framed on 手机 › 连点 over the inner display's picture (Genshin letterboxed,
-    // 951×669 points), and the same part of the game on the outer display, where it fills the screen.
-    static let innerBox = [0.5663, 0.6538, 0.7302, 0.7864]
-    static let outerBox = [0.5663, 0.7316, 0.7302, 0.8980]
+    // in it): the reply options beside an NPC's line, x 0.60–0.84 and y 0.54–0.75 of the 16:9 picture (Gemini read
+    // them off his screenshots, ~/Money/手机迁移/连点/选项框.txt). The outer display shows the game full (678×386 held
+    // wide); the inner one letterboxes it 0.0693–0.8685 of 951×669.
+    static let innerBox = [0.6000, 0.5000, 0.8400, 0.6700]
+    static let outerBox = [0.6000, 0.5400, 0.8400, 0.7500]
     static let hz = 12
 
+    // the display that is on, from its pixels (bounds can still be the App's last orientation in the background)
     @MainActor static var toggleLine: String {
-        let s = UIScreen.main.bounds.size
-        let w = max(s.width, s.height), h = min(s.width, s.height)       // the game is always held wide
-        let box = w > 800 ? innerBox : outerBox
-        return "toggle " + box.map { String(format: "%.4f", $0) }.joined(separator: " ") + " \(hz)" + String(format: " %.0f %.0f", w, h)
+        let nb = UIScreen.main.nativeBounds, sc = UIScreen.main.nativeScale
+        let inner = max(nb.width, nb.height) / sc > 800
+        let (w, h) = inner ? (951, 669) : (678, 386)
+        let box = inner ? innerBox : outerBox
+        return "toggle " + box.map { String(format: "%.4f", $0) }.joined(separator: " ") + " \(hz) \(w) \(h)"
     }
 
     /// Writes one line to the Redmi and returns what it says afterwards (e.g. 开始连点，每秒 3 下 / 停了).

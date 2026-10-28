@@ -73,7 +73,7 @@ class BtMouseService : Service() {
         private const val ANCHOR_STEP = 24
         private const val ANCHOR_REPORTS = 55
         private const val IDLE_QUIT = 30 * 60_000L
-        private const val JUMP = 25.0
+        private const val JUMP = 40.0
         @Volatile var state: String = "没开"
         @Volatile var alive = false
         // 开关: the iPhone's 连点开关 shortcut writes one command line to this characteristic over Bluetooth LE and
@@ -150,10 +150,11 @@ class BtMouseService : Service() {
     private fun setScreen(w: Double, h: Double) {
         screenW = w; screenH = h
         val k = "${w.roundToInt()}x${h.roundToInt()}"
-        // a screen not measured yet takes the last one measured: the pointer's speed is in points, the same on both
-        gainX = prefs.getFloat("gx.$k", prefs.getFloat("gx.last", 1f)).toDouble()
-        gainY = prefs.getFloat("gy.$k", prefs.getFloat("gy.last", 1f)).toDouble()
-        lead = prefs.getFloat("lead.$k", prefs.getFloat("lead.last", 0f)).toDouble()
+        // a screen not measured yet takes the last one measured, else the outer display's 10-29 numbers: the pointer's
+        // speed is in points, the same on both (42 never wrote the .last ones, so the wide screens went 1.0 / 0, Gemini)
+        gainX = prefs.getFloat("gx.$k", prefs.getFloat("gx.last", 0.825f)).toDouble()
+        gainY = prefs.getFloat("gy.$k", prefs.getFloat("gy.last", 0.825f)).toDouble()
+        lead = prefs.getFloat("lead.$k", prefs.getFloat("lead.last", 5.08f)).toDouble()
         prefs.edit().putFloat("w", w.toFloat()).putFloat("h", h.toFloat()).apply()
         anchored = false
     }
