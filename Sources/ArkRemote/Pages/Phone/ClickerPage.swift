@@ -277,6 +277,7 @@ struct ClickerPage: View {
         .task {
             await load()
             await ClickerNotice.ask()
+            RedmiSwitch.askPermission()
         }
         .refreshable { await load() }
         // Back from the game (where the AssistiveTouch button just saved a new picture), the page is still on screen,

@@ -9,11 +9,19 @@ import android.app.NotificationManager
 import android.app.Service
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,12 +31,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelUuid
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -63,8 +73,13 @@ class BtMouseService : Service() {
         private const val ANCHOR_STEP = 24
         private const val ANCHOR_REPORTS = 55
         private const val IDLE_QUIT = 30 * 60_000L
+        private const val JUMP = 25.0
         @Volatile var state: String = "没开"
         @Volatile var alive = false
+        // 开关: the iPhone's 连点开关 shortcut writes one command line to this characteristic over Bluetooth LE and
+        // reads the answer back (Sources/ArkRemote/Pages/Phone/RedmiSwitch.swift), no Mac, Wi-Fi or Tailscale
+        val SWITCH_SERVICE: UUID = UUID.fromString("7a3c0001-5b1e-4c8e-9f6a-2d1e0c0a11e1")
+        val SWITCH_COMMAND: UUID = UUID.fromString("7a3c0002-5b1e-4c8e-9f6a-2d1e0c0a11e1")
 
         // Generic Desktop / Mouse, report id 1: 3 buttons, X and Y relative 16-bit, wheel 8-bit.
         val DESCRIPTOR = byteArrayOf(
@@ -119,6 +134,7 @@ class BtMouseService : Service() {
         wake.setReferenceCounted(false)
         load()
         open()
+        openSwitch()
         main.postDelayed(idleCheck, 60_000)
     }
 
@@ -134,8 +150,10 @@ class BtMouseService : Service() {
     private fun setScreen(w: Double, h: Double) {
         screenW = w; screenH = h
         val k = "${w.roundToInt()}x${h.roundToInt()}"
-        gainX = prefs.getFloat("gx.$k", 1f).toDouble(); gainY = prefs.getFloat("gy.$k", 1f).toDouble()
-        lead = prefs.getFloat("lead.$k", 0f).toDouble()
+        // a screen not measured yet takes the last one measured: the pointer's speed is in points, the same on both
+        gainX = prefs.getFloat("gx.$k", prefs.getFloat("gx.last", 1f)).toDouble()
+        gainY = prefs.getFloat("gy.$k", prefs.getFloat("gy.last", 1f)).toDouble()
+        lead = prefs.getFloat("lead.$k", prefs.getFloat("lead.last", 0f)).toDouble()
         prefs.edit().putFloat("w", w.toFloat()).putFloat("h", h.toFloat()).apply()
         anchored = false
     }
@@ -188,6 +206,43 @@ class BtMouseService : Service() {
         }, BluetoothProfile.HID_DEVICE)
     }
 
+    private var gatt: BluetoothGattServer? = null
+    private val advertised = object : AdvertiseCallback() {
+        override fun onStartFailure(errorCode: Int) { say("开关的蓝牙广播没开起来（$errorCode）") }
+    }
+
+    // one writable, readable characteristic: write a command line, read back the latest state line
+    @SuppressLint("MissingPermission")
+    private fun openSwitch() {
+        val bm = getSystemService(BluetoothManager::class.java) ?: return
+        val g = bm.openGattServer(this, object : BluetoothGattServerCallback() {
+            override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int, ch: BluetoothGattCharacteristic,
+                                                      prepared: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
+                if (responseNeeded) gatt?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                val c = value?.toString(Charsets.UTF_8)?.trim().orEmpty()
+                lastUse = SystemClock.elapsedRealtime()
+                if (c.isNotEmpty()) worker.execute { run(c) }
+            }
+
+            override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, ch: BluetoothGattCharacteristic) {
+                val v = state.toByteArray(Charsets.UTF_8)
+                val from = offset.coerceIn(0, v.size)
+                gatt?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, v.copyOfRange(from, v.size))
+            }
+        }) ?: return say("开关的蓝牙服务开不起来")
+        val svc = BluetoothGattService(SWITCH_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        svc.addCharacteristic(BluetoothGattCharacteristic(SWITCH_COMMAND,
+            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_WRITE or BluetoothGattCharacteristic.PERMISSION_READ))
+        g.addService(svc)
+        gatt = g
+        bm.adapter?.bluetoothLeAdvertiser?.startAdvertising(
+            AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED).setConnectable(true)
+                .setTimeout(0).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).build(),
+            AdvertiseData.Builder().addServiceUuid(ParcelUuid(SWITCH_SERVICE)).setIncludeDeviceName(false).build(),
+            advertised) ?: say("这台手机发不了蓝牙广播，开关用不了")
+    }
+
     private val recall = object : Runnable {
         @SuppressLint("MissingPermission")
         override fun run() {
@@ -223,6 +278,13 @@ class BtMouseService : Service() {
     private fun run(c: String) {
         val a = c.split(Regex("\\s+"))
         val d = { i: Int -> a.getOrNull(i)?.toDoubleOrNull() ?: 0.0 }
+        // toggle fx0 fy0 fx1 fy1 hz w h: the iPhone's switch; stops when clicking, else clicks in that box on that screen
+        if (a[0] == "toggle") {
+            if (clicking != null) { stopClicking(); return }
+            if (a.size >= 8) setScreen(d(6), d(7))
+            return startClicking(d(1), d(2), d(3), d(4), d(5).roundToInt().coerceIn(1, 20))
+        }
+        if (a[0] == "stop") return stopClicking()
         if (clicking != null && a[0] != "status") return say("在连点，先 stop")
         when (a[0]) {
             "status" -> say("状态：${if (host != null) "连着" else "没连"}，${if (clicking != null) "在点（已点 $clicks 下）" else "没在点"}，" +
@@ -233,7 +295,8 @@ class BtMouseService : Service() {
                 gainX = d(1); gainY = d(2); lead = d(3)
                 val k = "${screenW.roundToInt()}x${screenH.roundToInt()}"
                 prefs.edit().putFloat("gx.$k", gainX.toFloat()).putFloat("gy.$k", gainY.toFloat())
-                    .putFloat("lead.$k", lead.toFloat()).apply()
+                    .putFloat("lead.$k", lead.toFloat()).putFloat("gx.last", gainX.toFloat())
+                    .putFloat("gy.last", gainY.toFloat()).putFloat("lead.last", lead.toFloat()).apply()
                 say("比例 $gainX / $gainY，起步多走 $lead（$k）")
             }
             "corner" -> {
@@ -246,7 +309,7 @@ class BtMouseService : Service() {
             "walk" -> { walk(d(1).roundToInt(), d(2).roundToInt()); say("走完 ${a.getOrNull(1)} ${a.getOrNull(2)}") }
             "goto" -> say(if (goTo(d(1), d(2))) "到了约 ${posX.roundToInt()},${posY.roundToInt()}" else "还没找起点或发送失败")
             "click" -> { click(); say("点完") }
-            "run" -> startClicking(d(1), d(2), d(3), d(4), d(5).roundToInt().coerceIn(1, 10))
+            "run" -> startClicking(d(1), d(2), d(3), d(4), d(5).roundToInt().coerceIn(1, 20))
             else -> say("不认识的指令：$c")
         }
     }
@@ -286,7 +349,7 @@ class BtMouseService : Service() {
         return ok
     }
 
-    private fun click() { send(1, 0, 0); Thread.sleep(40); send(0, 0, 0) }
+    private fun click() { send(1, 0, 0); Thread.sleep(25); send(0, 0, 0) }
 
     private fun startClicking(fx0: Double, fy0: Double, fx1: Double, fy1: Double, hz: Int) {
         val x0 = minOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW; val x1 = maxOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW
@@ -301,7 +364,12 @@ class BtMouseService : Service() {
                     if (host == null) { Thread.sleep(500); continue }
                     if (!anchored && !anchor()) { Thread.sleep(500); continue }
                     val t0 = SystemClock.uptimeMillis()
-                    if (goTo(x0 + Math.random() * (x1 - x0), y0 + Math.random() * (y1 - y0))) { click(); clicks++ }
+                    // he wants ten-odd taps a second anywhere in the box, not exact spots (10-29): after the first trip
+                    // into the box each tap hops at most JUMP points from the last, so a move is a report or two
+                    val inBox = posX in x0..x1 && posY in y0..y1
+                    val tx = if (inBox) (posX + (Math.random() * 2 - 1) * JUMP).coerceIn(x0, x1) else x0 + Math.random() * (x1 - x0)
+                    val ty = if (inBox) (posY + (Math.random() * 2 - 1) * JUMP).coerceIn(y0, y1) else y0 + Math.random() * (y1 - y0)
+                    if (goTo(tx, ty)) { click(); clicks++ }
                     val left = period - (SystemClock.uptimeMillis() - t0)
                     if (left > 0) Thread.sleep(left)
                 }
@@ -342,6 +410,8 @@ class BtMouseService : Service() {
         stopClicking()
         main.removeCallbacksAndMessages(null)
         if (wake.isHeld) wake.release()
+        getSystemService(BluetoothManager::class.java)?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertised)
+        gatt?.close()
         hid?.let {
             it.unregisterApp()
             getSystemService(BluetoothManager::class.java)?.adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it)

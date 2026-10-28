@@ -11,7 +11,11 @@ struct ToggleClickerIntent: AppIntent {
     static let description = IntentDescription("开始或停止连点：电脑往这台手机屏幕上的框里连续点。")
     static let openAppWhenRun = false
 
+    // the Redmi over Bluetooth first (蓝牙连点, no Mac needed); the Mac when no Redmi answers
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if let said = try? await RedmiSwitch.toggle() {
+            return .result(dialog: IntentDialog(stringLiteral: said.hasPrefix("开始") || said == "停了" ? said : "红米：\(said)"))
+        }
         let reply = try await ClickerLink.send(["cmd": "toggle"])
         return .result(dialog: IntentDialog(stringLiteral: reply.summary))
     }
