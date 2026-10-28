@@ -144,6 +144,23 @@ struct PhonePage: View {
     }
     #endif
 
+    #if os(Android)
+    /// 蓝牙连点 (10-29): the Redmi as the iPhone's Bluetooth mouse (Android/app/src/main/kotlin/BtMouse.kt), so the
+    /// iPhone's clicker no longer needs the Mac. He opens it by hand before playing (owner, 10-29); it turns itself
+    /// off after 30 min without clicking.
+    @ViewBuilder private var btMouseSection: some View {
+        Section {
+            Button("蓝牙连点") {
+                if let url = URL(string: "arkremote://btmouse") { openURL(url) }
+            }
+        } header: {
+            Text("玩游戏")
+        } footer: {
+            Text("在 iPhone 上连点前点一下打开；30 分钟没在点会自己关。")
+        }
+    }
+    #endif
+
     /// 格子测速 (10-28): the full-screen page that times finding + tapping each home-screen cell, so the most used App
     /// goes to the quickest cell. It opens by the App's own link, arkremote://grid: Darwin/Sources/Main.swift covers
     /// the App with it on iPhone, GridTestActivity (Android/app/src/main/kotlin/GridTest.kt) on Android.
@@ -195,6 +212,7 @@ struct PhonePage: View {
         #if os(Android)
         List {
             thisPhoneSection
+            btMouseSection
             gridTestSection
             linkSection
             accountSection
