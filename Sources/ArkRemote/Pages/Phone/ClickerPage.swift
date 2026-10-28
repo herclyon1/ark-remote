@@ -72,19 +72,26 @@ public enum ClickerLink {
         let id = UUID().uuidString
         request["id"] = id
         request["ts"] = Int(Date().timeIntervalSince1970)
-        let line = try JSONSerialization.data(withJSONObject: request) + Data("\n".utf8)
-        do {
-            let data = try await exchange(line, timeout: timeout)
-            return try JSONDecoder().decode(ClickerReply.self, from: data)
-        } catch ClickerError.unreachable where request["cmd"] as? String != "getshot" {
-            // getshot's picture is larger than one ntfy message (4 KB).
-            return try await viaNtfy(request, id: id, timeout: timeout)
+        let body = try JSONSerialization.data(withJSONObject: request)
+        let line = body + Data("\n".utf8)
+        let direct: @Sendable () async throws -> ClickerReply = {
+            try JSONDecoder().decode(ClickerReply.self, from: try await exchange(line, timeout: timeout))
+        }
+        // getshot's picture is larger than one ntfy message (4 KB): tailnet only.
+        if request["cmd"] as? String == "getshot" { return try await direct() }
+        // Both ways at once, the first answer wins (the owner, 10-28: every press and double press took ~3 s because
+        // his iPhone's Tailscale showed connected and passed nothing, so each one waited out connectTimeout before
+        // trying ntfy). The Mac does one id once, so a command that reaches it both ways still acts once.
+        return try await withCheckedThrowingContinuation { cont in
+            let race = FirstAnswer(cont)
+            Task { do { race.win(try await direct()) } catch { race.lose(error) } }
+            Task { do { race.win(try await viaNtfy(body, id: id, timeout: timeout)) } catch { race.lose(error) } }
         }
     }
 
     /// Posts the command to the mailbox, then holds one streaming read of the answer mailbox (ntfy pushes each
     /// message down it as it arrives, starting from `since`) until the answer with this id comes.
-    private static func viaNtfy(_ request: [String: Any], id: String, timeout: TimeInterval) async throws -> ClickerReply {
+    private static func viaNtfy(_ body: Data, id: String, timeout: TimeInterval) async throws -> ClickerReply {
         let topic = ntfyTopic
         guard !topic.isEmpty,
               let postURL = URL(string: "https://ntfy.sh/\(topic)"),
@@ -93,7 +100,7 @@ public enum ClickerLink {
         }
         var post = URLRequest(url: postURL, timeoutInterval: 8)
         post.httpMethod = "POST"
-        post.httpBody = try JSONSerialization.data(withJSONObject: request)
+        post.httpBody = body
         _ = try await URLSession.shared.data(for: post)
         // timeoutInterval is the longest silence on the stream: the answer comes within seconds or not at all.
         let answers = URLRequest(url: answersURL,
@@ -147,6 +154,29 @@ public enum ClickerLink {
             if done { box.finish(conn, .failure(ClickerError.closed)); return }
             receive(conn, box)
         }
+    }
+}
+
+/// The two ways race (`ClickerLink.send`): the first answer resumes the caller and the slower one is dropped; when both
+/// fail, the second failure is thrown.
+private final class FirstAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<ClickerReply, Error>?
+    private var failures = 0
+
+    init(_ cont: CheckedContinuation<ClickerReply, Error>) { self.cont = cont }
+
+    func win(_ reply: ClickerReply) {
+        lock.lock(); let c = cont; cont = nil; lock.unlock()
+        c?.resume(returning: reply)
+    }
+
+    func lose(_ error: Error) {
+        lock.lock(); failures += 1
+        let c = failures == 2 ? cont : nil
+        if c != nil { cont = nil }
+        lock.unlock()
+        c?.resume(throwing: error)
     }
 }
 
