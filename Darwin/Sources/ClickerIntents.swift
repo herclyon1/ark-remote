@@ -11,16 +11,12 @@ struct ToggleClickerIntent: AppIntent {
     static let description = IntentDescription("开始或停止连点：电脑往这台手机屏幕上的框里连续点。")
     static let openAppWhenRun = false
 
-    // the Redmi over Bluetooth only (蓝牙连点). 10-29 06:41: a first press that took the Redmi over 2.5 s fell back
-    // to the Mac, which kept tapping its old box while the next presses only toggled the Redmi, so he couldn't stop
-    // it. No fallback now: a Redmi not found says so instead of a second clicker starting.
+    // the Mac taps (touches straight onto the screen: no pointer on it, truly random spots). 10-29 he tried the
+    // Redmi as a Bluetooth mouse (RedmiSwitch.swift) and had it back out: AssistiveTouch's pointer stays on the screen
+    // and creeps from tap to tap, 「还不如之前的那个电脑上面那个老的方法」.
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        do {
-            let said = try await RedmiSwitch.toggle()
-            return .result(dialog: IntentDialog(stringLiteral: said.hasPrefix("开始") || said == "停了" ? said : "红米：\(said)"))
-        } catch {
-            return .result(dialog: IntentDialog(stringLiteral: error.localizedDescription))
-        }
+        let reply = try await ClickerLink.send(["cmd": "toggle"])
+        return .result(dialog: IntentDialog(stringLiteral: reply.summary))
     }
 }
 

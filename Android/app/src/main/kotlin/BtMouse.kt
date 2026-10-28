@@ -41,6 +41,7 @@ import android.widget.TextView
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
@@ -73,7 +74,7 @@ class BtMouseService : Service() {
         private const val ANCHOR_STEP = 24
         private const val ANCHOR_REPORTS = 55
         private const val IDLE_QUIT = 30 * 60_000L
-        private const val JUMP = 40.0
+        private const val JUMP = 60.0
         @Volatile var state: String = "没开"
         @Volatile var alive = false
         // 开关: the iPhone's 连点开关 shortcut writes one command line to this characteristic over Bluetooth LE and
@@ -189,6 +190,7 @@ class BtMouseService : Service() {
                                 host = device
                                 prefs.edit().putString("host", device.address).apply()
                                 say("已连上 ${device.name ?: device.address}")
+                                worker.execute { ready() }
                             }
                             BluetoothProfile.STATE_DISCONNECTED -> {
                                 if (host == device) host = null
@@ -238,7 +240,7 @@ class BtMouseService : Service() {
         g.addService(svc)
         gatt = g
         bm.adapter?.bluetoothLeAdvertiser?.startAdvertising(
-            AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED).setConnectable(true)
+            AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).setConnectable(true)
                 .setTimeout(0).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).build(),
             AdvertiseData.Builder().addServiceUuid(ParcelUuid(SWITCH_SERVICE)).setIncludeDeviceName(false).build(),
             advertised) ?: say("这台手机发不了蓝牙广播，开关用不了")
@@ -282,7 +284,8 @@ class BtMouseService : Service() {
         // toggle fx0 fy0 fx1 fy1 hz w h: the iPhone's switch; stops when clicking, else clicks in that box on that screen
         if (a[0] == "toggle") {
             if (clicking != null) { stopClicking(); return }
-            if (a.size >= 8) setScreen(d(6), d(7))
+            if (a.size >= 8 && (d(6) != screenW || d(7) != screenH)) setScreen(d(6), d(7))
+            Log.i(TAG, "开关到了（iPhone 说屏 ${a.getOrNull(6)}x${a.getOrNull(7)}，读数 ${a.getOrNull(8)}）：${if (anchored) "光标位置还记得，不用找起点" else "要先找起点"}")
             return startClicking(d(1), d(2), d(3), d(4), d(5).roundToInt().coerceIn(1, 20))
         }
         if (a[0] == "stop") return stopClicking()
@@ -329,34 +332,48 @@ class BtMouseService : Service() {
     // counts at the one fixed speed, x then y
     private fun walk(cx: Int, cy: Int): Boolean {
         var ok = true
-        var x = cx
-        while (x != 0) { val s = x.coerceIn(-STEP, STEP); ok = send(0, s, 0) && ok; x -= s; Thread.sleep(TICK) }
-        var y = cy
-        while (y != 0) { val s = y.coerceIn(-STEP, STEP); ok = send(0, 0, s) && ok; y -= s; Thread.sleep(TICK) }
+        // both axes in the same reports (10-29: one after the other made the first tap and every hop slower)
+        var x = cx; var y = cy
+        while (x != 0 || y != 0) {
+            val sx = x.coerceIn(-STEP, STEP); val sy = y.coerceIn(-STEP, STEP)
+            ok = send(0, sx, sy) && ok; x -= sx; y -= sy; Thread.sleep(TICK)
+        }
         return ok
     }
 
     private fun goTo(x: Double, y: Double): Boolean {
         if (!anchored) return false
-        // walk() goes x first, so x carries the start jump, or y when x doesn't move
+        // the start jump goes the way the move goes
         val dx = x - posX; val dy = y - posY
-        val cx = if (abs(dx) > lead) (sign(dx) * (abs(dx) - lead) / gainX).roundToInt() else 0
-        val yLead = if (cx == 0) lead else 0.0
-        val cy = if (abs(dy) > yLead) (sign(dy) * (abs(dy) - yLead) / gainY).roundToInt() else 0
+        val d = hypot(dx, dy)
+        if (d < 1) return true
+        val k = if (d > lead) (d - lead) / d else 0.0
+        val cx = (dx * k / gainX).roundToInt(); val cy = (dy * k / gainY).roundToInt()
         val ok = walk(cx, cy)
-        if (cx != 0) posX += sign(dx) * lead + cx * gainX
-        if (cy != 0) posY += sign(dy) * yLead + cy * gainY
+        if (cx != 0 || cy != 0) { posX += dx / d * lead + cx * gainX; posY += dy / d * lead + cy * gainY }
         if (!ok) anchored = false
         return ok
     }
 
     private fun click() { send(1, 0, 0); Thread.sleep(25); send(0, 0, 0) }
 
+    // the moment the iPhone connects, the pointer goes to the corner once and then waits in the middle of the last
+    // box, so a press of the switch taps at once (10-29: he saw the corner trip on every start and won't have it)
+    private fun ready() {
+        val b = prefs.getString("box", null)?.split(" ")?.mapNotNull { it.toDoubleOrNull() } ?: return
+        if (b.size < 4 || clicking != null || host == null) return
+        if (!anchor()) return
+        goTo((b[0] + b[2]) / 2 * screenW, (b[1] + b[3]) / 2 * screenH)
+        Log.i(TAG, "光标已在框中间等着")
+    }
+
     private fun startClicking(fx0: Double, fy0: Double, fx1: Double, fy1: Double, hz: Int) {
+        prefs.edit().putString("box", "$fx0 $fy0 $fx1 $fy1").apply()
         val x0 = minOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW; val x1 = maxOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW
         val y0 = minOf(fy0, fy1).coerceIn(0.0, 1.0) * screenH; val y1 = maxOf(fy0, fy1).coerceIn(0.0, 1.0) * screenH
         val period = 1000L / hz
         clicks = 0
+        val started = SystemClock.uptimeMillis()
         wake.acquire(4 * 3600_000L)
         val t = Thread {
             say("开始连点，每秒 $hz 下")
@@ -367,10 +384,17 @@ class BtMouseService : Service() {
                     val t0 = SystemClock.uptimeMillis()
                     // he wants ten-odd taps a second anywhere in the box, not exact spots (10-29): after the first trip
                     // into the box each tap hops at most JUMP points from the last, so a move is a report or two
+                    // anywhere in the part of the box within JUMP of the last tap, evenly (10-29: clamping a hop to the
+                    // box piled taps on its edges and he saw a pattern)
                     val inBox = posX in x0..x1 && posY in y0..y1
-                    val tx = if (inBox) (posX + (Math.random() * 2 - 1) * JUMP).coerceIn(x0, x1) else x0 + Math.random() * (x1 - x0)
-                    val ty = if (inBox) (posY + (Math.random() * 2 - 1) * JUMP).coerceIn(y0, y1) else y0 + Math.random() * (y1 - y0)
-                    if (goTo(tx, ty)) { click(); clicks++ }
+                    fun pick(p: Double, lo: Double, hi: Double) =
+                        if (!inBox) lo + Math.random() * (hi - lo)
+                        else maxOf(lo, p - JUMP).let { a -> a + Math.random() * (minOf(hi, p + JUMP) - a) }
+                    val tx = pick(posX, x0, x1); val ty = pick(posY, y0, y1)
+                    if (goTo(tx, ty)) {
+                        click(); clicks++
+                        if (clicks == 1) Log.i(TAG, "第一下：开始后 ${SystemClock.uptimeMillis() - started} 毫秒")
+                    }
                     val left = period - (SystemClock.uptimeMillis() - t0)
                     if (left > 0) Thread.sleep(left)
                 }

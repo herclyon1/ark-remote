@@ -18,13 +18,19 @@ public enum RedmiSwitch {
     static let innerBox = [0.6600, 0.5168, 0.9500, 0.6447]
     static let hz = 12
 
-    // the display that is on, from its pixels (bounds can still be the App's last orientation in the background)
+    // the display that is on. 10-29 06:52 nativeBounds alone said the outer display while he played on the inner one
+    // (the App in the background keeps the display it last ran on), so every reading the App has is asked, and the
+    // inner one wins if any of them sees it; the readings go to the Redmi's log too
     @MainActor static var toggleLine: String {
-        let nb = UIScreen.main.nativeBounds, sc = UIScreen.main.nativeScale
-        let inner = max(nb.width, nb.height) / sc > 800
+        let nb = UIScreen.main.nativeBounds.size, sc = UIScreen.main.nativeScale
+        let b = UIScreen.main.bounds.size
+        let scene = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }.first
+        let seen = [max(nb.width, nb.height) / max(sc, 1), max(b.width, b.height), scene.map { max($0.width, $0.height) } ?? 0]
+        let inner = seen.contains { $0 > 800 }
         let (w, h) = inner ? (951, 669) : (678, 386)
         let box = inner ? innerBox : outerBox
-        return "toggle " + box.map { String(format: "%.4f", $0) }.joined(separator: " ") + " \(hz) \(w) \(h)"
+        return "toggle " + box.map { String(format: "%.4f", $0) }.joined(separator: " ") + " \(hz) \(w) \(h) "
+            + seen.map { String(format: "%.0f", $0) }.joined(separator: "/")
     }
 
     /// Writes one line to the Redmi and returns what it says afterwards (e.g. 开始连点，每秒 3 下 / 停了).
@@ -62,7 +68,6 @@ public enum RedmiSwitch {
         nonisolated(unsafe) static var prompt: CBCentralManager?
         private var central: CBCentralManager!
         private var peripheral: CBPeripheral?
-        private var written: CBCharacteristic?
         private let line: Data
         private var cont: CheckedContinuation<String, Error>?
 
@@ -84,7 +89,16 @@ public enum RedmiSwitch {
 
         func centralManagerDidUpdateState(_ central: CBCentralManager) {
             switch central.state {
-            case .poweredOn: central.scanForPeripherals(withServices: [RedmiSwitch.service])
+            case .poweredOn:
+                // the Redmi seen last time: straight to connecting, no scan
+                if let id = UserDefaults.standard.string(forKey: "redmiSwitch.id").flatMap(UUID.init(uuidString:)),
+                   let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+                    peripheral = p
+                    p.delegate = self
+                    central.connect(p)
+                } else {
+                    central.scanForPeripherals(withServices: [RedmiSwitch.service])
+                }
             case .poweredOff, .unauthorized, .unsupported: finish(.failure(SwitchError.bluetoothOff))
             default: break
             }
@@ -97,7 +111,10 @@ public enum RedmiSwitch {
             central.connect(p)
         }
 
-        func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) { p.discoverServices([RedmiSwitch.service]) }
+        func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+            UserDefaults.standard.set(p.identifier.uuidString, forKey: "redmiSwitch.id")
+            p.discoverServices([RedmiSwitch.service])
+        }
 
         func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
             finish(.failure(error ?? SwitchError.notFound))
@@ -115,11 +132,9 @@ public enum RedmiSwitch {
 
         func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
             if let error { return finish(.failure(error)) }
-            // the Redmi runs the line on its own thread; its answer is ready a moment later
-            written = c
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in
-                if let c = written { peripheral?.readValue(for: c) }
-            }
+            // done once the Redmi has the line (10-29: waiting to read its answer back only added to the delay he
+            // sees; the answer shows nowhere over a full-screen game anyway)
+            finish(.success("好"))
         }
 
         func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
