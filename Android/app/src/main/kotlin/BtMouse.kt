@@ -54,10 +54,12 @@ class BtMouseService : Service() {
     companion object {
         const val TAG = "BtMouse"
         private const val CHANNEL = "btmouse"
-        const val STEP = 4
-        const val TICK = 15L
-        private const val ANCHOR_STEP = 16
-        private const val ANCHOR_REPORTS = 160
+        // 10-29 Gemini's second review: one fixed speed is what keeps the ratio, not a slow one, so a faster one lets
+        // the first tap come within ~2 s of 开始 (he wants it to start as soon as he presses, 10-26)
+        const val STEP = 12
+        const val TICK = 12L
+        private const val ANCHOR_STEP = 24
+        private const val ANCHOR_REPORTS = 55
         private const val IDLE_QUIT = 30 * 60_000L
         @Volatile var state: String = "没开"
         @Volatile var alive = false
@@ -236,7 +238,7 @@ class BtMouseService : Service() {
             "anchor" -> say(if (anchor()) "找到起点" else "找起点时发送失败")
             "walk" -> { walk(d(1).roundToInt(), d(2).roundToInt()); say("走完 ${a.getOrNull(1)} ${a.getOrNull(2)}") }
             "goto" -> say(if (goTo(d(1), d(2))) "到了约 ${posX.roundToInt()},${posY.roundToInt()}" else "还没找起点或发送失败")
-            "click" -> click()
+            "click" -> { click(); say("点完") }
             "run" -> startClicking(d(1), d(2), d(3), d(4), d(5).roundToInt().coerceIn(1, 10))
             else -> say("不认识的指令：$c")
         }
