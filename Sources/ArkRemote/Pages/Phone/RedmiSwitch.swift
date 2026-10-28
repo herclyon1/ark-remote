@@ -11,11 +11,11 @@ public enum RedmiSwitch {
     nonisolated(unsafe) static let service = CBUUID(string: "7a3c0001-5b1e-4c8e-9f6a-2d1e0c0a11e1")
     nonisolated(unsafe) static let command = CBUUID(string: "7a3c0002-5b1e-4c8e-9f6a-2d1e0c0a11e1")
     // He plays one game and taps one place in it (10-29: 「两边都是固定的」, ten-odd taps a second, roughly anywhere
-    // in it): the reply options beside an NPC's line, x 0.60–0.84 and y 0.54–0.75 of the 16:9 picture (Gemini read
-    // them off his screenshots, ~/Money/手机迁移/连点/选项框.txt). The outer display shows the game full (678×386 held
-    // wide); the inner one letterboxes it 0.0693–0.8685 of 951×669.
-    static let innerBox = [0.6000, 0.5000, 0.8400, 0.6700]
-    static let outerBox = [0.6000, 0.5400, 0.8400, 0.7500]
+    // in it): the reply options beside an NPC's line. Measured on his 06:36 outer-display picture (678×466 points, the
+    // game in the top 386): one option sits at x 0.63–0.98, y 0.64–0.70 of the game, more stack upward, so the box
+    // is x 0.66–0.95, y 0.56–0.72 of the game. The inner display letterboxes the game at 0.0693–0.8685 of 951×669.
+    static let outerBox = [0.6600, 0.5600, 0.9500, 0.7200]
+    static let innerBox = [0.6600, 0.5168, 0.9500, 0.6447]
     static let hz = 12
 
     // the display that is on, from its pixels (bounds can still be the App's last orientation in the background)
@@ -28,7 +28,7 @@ public enum RedmiSwitch {
     }
 
     /// Writes one line to the Redmi and returns what it says afterwards (e.g. 开始连点，每秒 3 下 / 停了).
-    public static func send(_ line: String, timeout: TimeInterval = 5) async throws -> String {
+    public static func send(_ line: String, timeout: TimeInterval = 2.5) async throws -> String {
         try await withCheckedThrowingContinuation { cont in
             let link = Link(line: Data(line.utf8), cont: cont)
             Link.live.insert(link)
