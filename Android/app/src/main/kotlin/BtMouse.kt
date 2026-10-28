@@ -30,7 +30,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /// 蓝牙连点: the Redmi registers as a Bluetooth mouse (BluetoothHidDevice, Android 9+, no root) and moves
 /// AssistiveTouch's pointer on the iPhone, so taps no longer go through the Mac, Wi-Fi or Tailscale. iOS reads a mouse as
@@ -48,7 +50,7 @@ import kotlin.math.roundToInt
 ///   forgotten switch doesn't keep the Bluetooth link up all day. He opens it by hand before playing (owner, 10-29).
 /// Driven over adb until the iPhone's switch talks to it:
 ///   adb shell am start-foreground-service -n com.herclyon.arkremote/ark.remote.BtMouseService --es cmd "status"
-/// cmd: status | screen w h | gain gx gy | corner sx sy | anchor | walk cx cy | goto x y | click
+/// cmd: status | screen w h | gain gx gy lead | corner sx sy | anchor | walk cx cy | goto x y | click
 ///      | run fx0 fy0 fx1 fy1 hz | stop | quit. Points are the iPhone screen's, from its top-left; fx/fy are 0~1.
 class BtMouseService : Service() {
     companion object {
@@ -96,6 +98,9 @@ class BtMouseService : Service() {
     private var screenH = 669.0
     private var gainX = 1.0
     private var gainY = 1.0
+    // points the pointer jumps on the first report after standing still (10-29 calibration on the outer display:
+    // 48 counts went 44.7 pt and 204 went 173.3, i.e. 5.1 + 0.825 per count; the second axis of the same move had none)
+    private var lead = 0.0
     private var cornerX = -1
     private var cornerY = -1
 
@@ -130,6 +135,7 @@ class BtMouseService : Service() {
         screenW = w; screenH = h
         val k = "${w.roundToInt()}x${h.roundToInt()}"
         gainX = prefs.getFloat("gx.$k", 1f).toDouble(); gainY = prefs.getFloat("gy.$k", 1f).toDouble()
+        lead = prefs.getFloat("lead.$k", 0f).toDouble()
         prefs.edit().putFloat("w", w.toFloat()).putFloat("h", h.toFloat()).apply()
         anchored = false
     }
@@ -220,14 +226,15 @@ class BtMouseService : Service() {
         if (clicking != null && a[0] != "status") return say("在连点，先 stop")
         when (a[0]) {
             "status" -> say("状态：${if (host != null) "连着" else "没连"}，${if (clicking != null) "在点（已点 $clicks 下）" else "没在点"}，" +
-                "屏 ${screenW}x$screenH，比例 $gainX / $gainY，角 $cornerX,$cornerY，" +
+                "屏 ${screenW}x$screenH，比例 $gainX / $gainY / $lead，角 $cornerX,$cornerY，" +
                 if (anchored) "光标约在 ${posX.roundToInt()},${posY.roundToInt()}" else "还没找起点")
             "screen" -> { setScreen(d(1), d(2)); say("屏 ${screenW}x$screenH，比例 $gainX / $gainY") }
             "gain" -> {
-                gainX = d(1); gainY = d(2)
+                gainX = d(1); gainY = d(2); lead = d(3)
                 val k = "${screenW.roundToInt()}x${screenH.roundToInt()}"
-                prefs.edit().putFloat("gx.$k", gainX.toFloat()).putFloat("gy.$k", gainY.toFloat()).apply()
-                say("比例 $gainX / $gainY（$k）")
+                prefs.edit().putFloat("gx.$k", gainX.toFloat()).putFloat("gy.$k", gainY.toFloat())
+                    .putFloat("lead.$k", lead.toFloat()).apply()
+                say("比例 $gainX / $gainY，起步多走 $lead（$k）")
             }
             "corner" -> {
                 cornerX = if (d(1) < 0) -1 else 1; cornerY = if (d(2) < 0) -1 else 1
@@ -267,10 +274,14 @@ class BtMouseService : Service() {
 
     private fun goTo(x: Double, y: Double): Boolean {
         if (!anchored) return false
-        val cx = ((x - posX) / gainX).roundToInt()
-        val cy = ((y - posY) / gainY).roundToInt()
+        // walk() goes x first, so x carries the start jump, or y when x doesn't move
+        val dx = x - posX; val dy = y - posY
+        val cx = if (abs(dx) > lead) (sign(dx) * (abs(dx) - lead) / gainX).roundToInt() else 0
+        val yLead = if (cx == 0) lead else 0.0
+        val cy = if (abs(dy) > yLead) (sign(dy) * (abs(dy) - yLead) / gainY).roundToInt() else 0
         val ok = walk(cx, cy)
-        posX += cx * gainX; posY += cy * gainY
+        if (cx != 0) posX += sign(dx) * lead + cx * gainX
+        if (cy != 0) posY += sign(dy) * yLead + cy * gainY
         if (!ok) anchored = false
         return ok
     }
