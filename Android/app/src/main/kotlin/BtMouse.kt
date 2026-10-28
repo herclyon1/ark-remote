@@ -83,6 +83,8 @@ class BtMouseService : Service() {
     @Volatile private var quitting = false
     @Volatile private var clicking: Thread? = null
     @Volatile private var lastUse = SystemClock.elapsedRealtime()
+    // taps since clicking started, so status read twice a minute apart shows the pace (screen off in his pocket too)
+    @Volatile private var clicks = 0
 
     // where the pointer is thought to be, in iPhone points; only known after anchor()
     @Volatile private var anchored = false
@@ -215,7 +217,7 @@ class BtMouseService : Service() {
         val d = { i: Int -> a.getOrNull(i)?.toDoubleOrNull() ?: 0.0 }
         if (clicking != null && a[0] != "status") return say("在连点，先 stop")
         when (a[0]) {
-            "status" -> say("状态：${if (host != null) "连着" else "没连"}，${if (clicking != null) "在点" else "没在点"}，" +
+            "status" -> say("状态：${if (host != null) "连着" else "没连"}，${if (clicking != null) "在点（已点 $clicks 下）" else "没在点"}，" +
                 "屏 ${screenW}x$screenH，比例 $gainX / $gainY，角 $cornerX,$cornerY，" +
                 if (anchored) "光标约在 ${posX.roundToInt()},${posY.roundToInt()}" else "还没找起点")
             "screen" -> { setScreen(d(1), d(2)); say("屏 ${screenW}x$screenH，比例 $gainX / $gainY") }
@@ -277,6 +279,7 @@ class BtMouseService : Service() {
         val x0 = minOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW; val x1 = maxOf(fx0, fx1).coerceIn(0.0, 1.0) * screenW
         val y0 = minOf(fy0, fy1).coerceIn(0.0, 1.0) * screenH; val y1 = maxOf(fy0, fy1).coerceIn(0.0, 1.0) * screenH
         val period = 1000L / hz
+        clicks = 0
         wake.acquire(4 * 3600_000L)
         val t = Thread {
             say("开始连点，每秒 $hz 下")
@@ -285,7 +288,7 @@ class BtMouseService : Service() {
                     if (host == null) { Thread.sleep(500); continue }
                     if (!anchored && !anchor()) { Thread.sleep(500); continue }
                     val t0 = SystemClock.uptimeMillis()
-                    if (goTo(x0 + Math.random() * (x1 - x0), y0 + Math.random() * (y1 - y0))) click()
+                    if (goTo(x0 + Math.random() * (x1 - x0), y0 + Math.random() * (y1 - y0))) { click(); clicks++ }
                     val left = period - (SystemClock.uptimeMillis() - t0)
                     if (left > 0) Thread.sleep(left)
                 }
