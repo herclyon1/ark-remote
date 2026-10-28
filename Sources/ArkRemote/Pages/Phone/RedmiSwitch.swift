@@ -28,7 +28,7 @@ public enum RedmiSwitch {
     }
 
     /// Writes one line to the Redmi and returns what it says afterwards (e.g. 开始连点，每秒 3 下 / 停了).
-    public static func send(_ line: String, timeout: TimeInterval = 2.5) async throws -> String {
+    public static func send(_ line: String, timeout: TimeInterval = 6) async throws -> String {
         try await withCheckedThrowingContinuation { cont in
             let link = Link(line: Data(line.utf8), cont: cont)
             Link.live.insert(link)
