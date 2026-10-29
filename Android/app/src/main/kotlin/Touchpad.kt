@@ -39,9 +39,6 @@ import java.util.concurrent.Executors
 /// 老板键 (10-29): three fingers swiped down together cover the game with the picture he chose (the receiver pulls the
 /// iPhone's Notification Center over 原神, so the game is only inactive, never sent to the background, which would make
 /// it reconnect and reload); three fingers swiped up take it off again. While it is on nothing else reaches the iPhone.
-/// Bottom edge (10-29: a swipe from the Redmi's bottom edge went to the Redmi's home screen instead of the iPhone's):
-/// the Redmi keeps its own gesture strip at the bottom, so a finger that starts in the band just above it stands for the
-/// iPhone's bottom edge, and the rest of the pad above the band covers the whole game picture.
 class TouchpadActivity : Activity() {
     companion object {
         const val PORT = 8942
@@ -59,8 +56,6 @@ class TouchpadActivity : Activity() {
         // 老板键: three fingers down within this long of each other, then moved together this far (share of the pad height)
         const val BOSS_GATHER_MS = 350L
         const val BOSS_SWIPE = 0.15f
-        // the band above the Redmi's own gesture strip that stands for the iPhone's bottom edge
-        const val EDGE_DP = 48
     }
 
     private val sock = DatagramSocket()
@@ -87,8 +82,6 @@ class TouchpadActivity : Activity() {
     private var gatherFired = false
     private var firstDownAt = 0L
     private var bossSeq = 0
-    // pointer ids that came down in the edge band → where they came down
-    private val edgeIds = HashMap<Int, Float>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,16 +160,6 @@ class TouchpadActivity : Activity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && Build.VERSION.SDK_INT >= 30) v.requestUnbufferedDispatch(ev)
         val to = addrs[target ?: return] ?: return
         if (boss(v, ev, to)) return
-        // the Redmi's own gesture strip (the system takes swipes that start there) and the band above it
-        val strip = if (Build.VERSION.SDK_INT >= 30)
-            v.rootWindowInsets?.getInsets(WindowInsets.Type.mandatorySystemGestures())?.bottom ?: 0 else 0
-        val edgeTop = (v.height - strip - EDGE_DP * resources.displayMetrics.density).coerceAtLeast(v.height / 2f)
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val i = ev.actionIndex
-                if (ev.getY(i) >= edgeTop) edgeIds[ev.getPointerId(i)] = ev.getY(i) else edgeIds -= ev.getPointerId(i)
-            }
-        }
         val gone = when (ev.actionMasked) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> -2
             MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
@@ -186,14 +169,12 @@ class TouchpadActivity : Activity() {
         b.put('T'.code.toByte()); b.putShort((seq++).toShort())
         for (i in 0 until ev.pointerCount) {
             if (gone == -2 || i == gone) continue
-            // 2 = a finger that came down in the edge band: it starts on the iPhone's bottom edge and moves up with the
-            // finger, y = 1 - how far it has come up (10-29: pinned to the edge while still in the band, a swipe up
-            // only slid along the bottom, 「只有一个光标在底下动」). Older receivers read it as an ordinary finger.
-            val start = edgeIds[ev.getPointerId(i)]
-            val y = if (start != null) 1f - (start - ev.getY(i)) / edgeTop else ev.getY(i) / edgeTop
-            b.put(ev.getPointerId(i).toByte()); b.put(if (start != null) 2 else 1)
+            // the whole pad is the game picture, one to one. (10-29 a band at the bottom stood for the iPhone's bottom
+            // edge, so its home swipe could be made from here; it pinned every finger that came down low to the very
+            // bottom of the iPhone, where 原神's stick and skill buttons are, 「触控板现在瞎控制游戏」: taken out.)
+            b.put(ev.getPointerId(i).toByte()); b.put(1)
             b.putShort(((ev.getX(i) / v.width).coerceIn(0f, 1f) * 65535).toInt().toShort())
-            b.putShort((y.coerceIn(0f, 1f) * 65535).toInt().toShort())
+            b.putShort(((ev.getY(i) / v.height).coerceIn(0f, 1f) * 65535).toInt().toShort())
         }
         val data = b.array().copyOf(b.position())
         sender.execute { runCatching { sock.send(DatagramPacket(data, data.size, to)) } }
