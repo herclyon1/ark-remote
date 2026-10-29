@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -40,6 +41,12 @@ import java.util.concurrent.Executors
 /// iPhone's Notification Center over 原神, so the game is only inactive, never sent to the background, which would make
 /// it reconnect and reload); three fingers swiped up take it off again. While it is on nothing else reaches the iPhone.
 /// Three fingers swiped up with nothing covering the game go to the iPhone's home screen (the Home button).
+///
+/// Bottom edge (10-30): one finger that comes down in the Redmi's own gesture strip (the bottom 52 px in landscape) and
+/// goes up goes to the iPhone's home screen too (the Home button, once, also in 原神 where the iPhone's own edge wants two
+/// swipes). The Redmi lets the first swipe there through to the page and only shows its bars; a second swipe while they
+/// show went to the Redmi's home screen (10-30 measured), which is how 原神's two swipes threw him out of the pad. So the
+/// bars are put away again at once. Fingers that come down anywhere else go to the game as before.
 class TouchpadActivity : Activity() {
     companion object {
         const val PORT = 8942
@@ -57,6 +64,8 @@ class TouchpadActivity : Activity() {
         // 老板键: three fingers down within this long of each other, then moved together this far (share of the pad height)
         const val BOSS_GATHER_MS = 350L
         const val BOSS_SWIPE = 0.15f
+        // bottom edge: how far up (share of the pad height) a finger from the Redmi's gesture strip goes to mean home
+        const val EDGE_SWIPE = 0.12f
     }
 
     private val sock = DatagramSocket()
@@ -83,6 +92,10 @@ class TouchpadActivity : Activity() {
     private var gatherFired = false
     private var firstDownAt = 0L
     private var bossSeq = 0
+    // bottom edge: pointer id → where it came down, for fingers that came down in the Redmi's gesture strip; homed = the
+    // iPhone was sent home in this touch, nothing more goes to it until every finger is up
+    private val edgeFrom = HashMap<Int, Float>()
+    private var homed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,13 +113,8 @@ class TouchpadActivity : Activity() {
         root.addView(pad, FrameLayout.LayoutParams(-1, -1))
         root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         setContentView(root)
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.systemBars())
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        }
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        hideBars()
         // the thumbs sit low on both sides: keep the system's back swipe off the lower part of each edge
         pad.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
             val h = (200 * resources.displayMetrics.density).toInt()
@@ -132,6 +140,13 @@ class TouchpadActivity : Activity() {
     override fun onResume() {
         super.onResume()
         startTermux()
+    }
+
+    private fun hideBars() {
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let {
+            it.hide(WindowInsets.Type.systemBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -161,6 +176,7 @@ class TouchpadActivity : Activity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && Build.VERSION.SDK_INT >= 30) v.requestUnbufferedDispatch(ev)
         val to = addrs[target ?: return] ?: return
         if (boss(v, ev, to)) return
+        if (edge(v, ev, to)) return
         val gone = when (ev.actionMasked) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> -2
             MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
@@ -209,18 +225,9 @@ class TouchpadActivity : Activity() {
                     note = if (bossOn) "老板键开着：三指上滑回游戏" else "回到游戏"
                     show()
                 } else if (dy < -BOSS_SWIPE && !bossOn) {
-                    // three fingers up with nothing covering the game: the iPhone's home screen (10-29 the bottom band
-                    // that used to give the home swipe is gone). H, sequence; sent twice, the receiver acts once
+                    // three fingers up with nothing covering the game: the iPhone's home screen
                     gatherFired = true
-                    val n = bossSeq++
-                    val pkt = byteArrayOf('H'.code.toByte(), (n and 0xFF).toByte(), (n shr 8 and 0xFF).toByte())
-                    sender.execute {
-                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
-                        Thread.sleep(30)
-                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
-                    }
-                    note = "回 iPhone 桌面"
-                    show()
+                    home(to)
                 }
             }
         }
@@ -231,6 +238,53 @@ class TouchpadActivity : Activity() {
         }
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) gathering = false
         return mine
+    }
+
+    // bottom edge: true when this event must not reach the iPhone as a touch (it has just been sent home)
+    private fun edge(v: View, ev: MotionEvent, to: InetSocketAddress): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) { edgeFrom.clear(); homed = false }
+                val strip = (if (Build.VERSION.SDK_INT >= 30)
+                    v.rootWindowInsets?.getInsets(WindowInsets.Type.mandatorySystemGestures())?.bottom ?: 0 else 0)
+                    .takeIf { it > 0 } ?: (24 * resources.displayMetrics.density).toInt()
+                val i = ev.actionIndex
+                if (ev.getY(i) >= v.height - strip) edgeFrom[ev.getPointerId(i)] = ev.getY(i) else edgeFrom -= ev.getPointerId(i)
+            }
+            MotionEvent.ACTION_POINTER_UP -> edgeFrom -= ev.getPointerId(ev.actionIndex)
+            MotionEvent.ACTION_MOVE -> if (!homed) for (i in 0 until ev.pointerCount) {
+                val from = edgeFrom[ev.getPointerId(i)] ?: continue
+                if ((from - ev.getY(i)) / v.height >= EDGE_SWIPE) {
+                    homed = true; home(to)
+                    // the bars this swipe brought up stay for a while and do not go away on hide() alone (already
+                    // asked hidden): show them for good, then hide them, so that the next swipe is a first one again
+                    main.post {
+                        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+                        hideBars()
+                    }
+                    Log.i("Touchpad", "bottom edge swipe: iPhone home")
+                    break
+                }
+            }
+        }
+        val mine = homed
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            edgeFrom.clear(); homed = false
+        }
+        return mine
+    }
+
+    // the iPhone's home screen: H, sequence; sent twice, the receiver lifts the fingers still down, presses Home once
+    private fun home(to: InetSocketAddress) {
+        val n = bossSeq++
+        val pkt = byteArrayOf('H'.code.toByte(), (n and 0xFF).toByte(), (n shr 8 and 0xFF).toByte())
+        sender.execute {
+            runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+            Thread.sleep(30)
+            runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+        }
+        note = "回 iPhone 桌面"
+        show()
     }
 
     private fun meanY(ev: MotionEvent): Float = (0 until ev.pointerCount).map { ev.getY(it) }.average().toFloat()
