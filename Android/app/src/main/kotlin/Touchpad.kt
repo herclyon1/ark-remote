@@ -35,6 +35,13 @@ import java.util.concurrent.Executors
 /// the iPhone over the Wi-Fi they share, ~6 ms) when it is up, else to the Mac (~34 ms, 10-29 measured), whichever
 /// answers and can tap. Opening the page starts tp_redmi.py through Termux's RUN_COMMAND; it quits 15 min after the last
 /// packet. Back twice to leave; the line at the top refreshes the picture.
+///
+/// 老板键 (10-29): three fingers swiped down together cover the game with the picture he chose (the receiver pulls the
+/// iPhone's Notification Center over 原神, so the game is only inactive, never sent to the background, which would make
+/// it reconnect and reload); three fingers swiped up take it off again. While it is on nothing else reaches the iPhone.
+/// Bottom edge (10-29: a swipe from the Redmi's bottom edge went to the Redmi's home screen instead of the iPhone's):
+/// the Redmi keeps its own gesture strip at the bottom, so a finger that starts in the band just above it stands for the
+/// iPhone's bottom edge, and the rest of the pad above the band covers the whole game picture.
 class TouchpadActivity : Activity() {
     companion object {
         const val PORT = 8942
@@ -49,6 +56,11 @@ class TouchpadActivity : Activity() {
                 .forEach { add(it) }
         }
         const val TP_DIR = "/data/data/com.termux/files/home/tp"
+        // 老板键: three fingers down within this long of each other, then moved together this far (share of the pad height)
+        const val BOSS_GATHER_MS = 350L
+        const val BOSS_SWIPE = 0.15f
+        // the band above the Redmi's own gesture strip that stands for the iPhone's bottom edge
+        const val EDGE_DP = 48
     }
 
     private val sock = DatagramSocket()
@@ -67,6 +79,16 @@ class TouchpadActivity : Activity() {
     private var parts: Array<ByteArray?> = arrayOf()
     private var lastBack = 0L
     private lateinit var label: TextView
+    // 老板键 state: on = the picture covers the game; gathering = three fingers came down together and are being watched
+    // for the swipe (nothing goes to the iPhone until every finger is up again)
+    @Volatile private var bossOn = false
+    private var gathering = false
+    private var gatherY = 0f
+    private var gatherFired = false
+    private var firstDownAt = 0L
+    private var bossSeq = 0
+    // pointer ids that came down in the edge band
+    private val edgeIds = HashSet<Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,6 +166,17 @@ class TouchpadActivity : Activity() {
     private fun touch(v: View, ev: MotionEvent) {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && Build.VERSION.SDK_INT >= 30) v.requestUnbufferedDispatch(ev)
         val to = addrs[target ?: return] ?: return
+        if (boss(v, ev, to)) return
+        // the Redmi's own gesture strip (the system takes swipes that start there) and the band above it
+        val strip = if (Build.VERSION.SDK_INT >= 30)
+            v.rootWindowInsets?.getInsets(WindowInsets.Type.mandatorySystemGestures())?.bottom ?: 0 else 0
+        val edgeTop = (v.height - strip - EDGE_DP * resources.displayMetrics.density).coerceAtLeast(v.height / 2f)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = ev.actionIndex
+                if (ev.getY(i) >= edgeTop) edgeIds += ev.getPointerId(i) else edgeIds -= ev.getPointerId(i)
+            }
+        }
         val gone = when (ev.actionMasked) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> -2
             MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
@@ -153,13 +186,53 @@ class TouchpadActivity : Activity() {
         b.put('T'.code.toByte()); b.putShort((seq++).toShort())
         for (i in 0 until ev.pointerCount) {
             if (gone == -2 || i == gone) continue
-            b.put(ev.getPointerId(i).toByte()); b.put(1)
+            // 2 = a finger that started in the edge band and is still in it: the receiver puts it on the iPhone's
+            // bottom edge (receivers older than this read it as an ordinary finger at the bottom of the picture)
+            val atEdge = ev.getPointerId(i) in edgeIds && ev.getY(i) >= edgeTop
+            b.put(ev.getPointerId(i).toByte()); b.put(if (atEdge) 2 else 1)
             b.putShort(((ev.getX(i) / v.width).coerceIn(0f, 1f) * 65535).toInt().toShort())
-            b.putShort(((ev.getY(i) / v.height).coerceIn(0f, 1f) * 65535).toInt().toShort())
+            b.putShort(((ev.getY(i) / edgeTop).coerceIn(0f, 1f) * 65535).toInt().toShort())
         }
         val data = b.array().copyOf(b.position())
         sender.execute { runCatching { sock.send(DatagramPacket(data, data.size, to)) } }
     }
+
+    // 老板键: true when this event belongs to it and must not reach the iPhone as a touch
+    private fun boss(v: View, ev: MotionEvent, to: InetSocketAddress): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { firstDownAt = ev.eventTime; gathering = false; gatherFired = false }
+            MotionEvent.ACTION_POINTER_DOWN -> if (!gathering && ev.pointerCount >= 3 &&
+                (bossOn || ev.eventTime - firstDownAt <= BOSS_GATHER_MS)) {
+                gathering = true; gatherFired = false; gatherY = meanY(ev)
+                // the first two fingers already went to the iPhone: lift them there
+                val lift = ByteBuffer.allocate(3).order(ByteOrder.LITTLE_ENDIAN).put('T'.code.toByte()).putShort((seq++).toShort())
+                sender.execute { runCatching { sock.send(DatagramPacket(lift.array(), 3, to)) } }
+            }
+            MotionEvent.ACTION_MOVE -> if (gathering && !gatherFired && ev.pointerCount >= 3) {
+                val dy = (meanY(ev) - gatherY) / v.height
+                if (dy > BOSS_SWIPE && !bossOn || dy < -BOSS_SWIPE && bossOn) {
+                    gatherFired = true
+                    bossOn = dy > 0
+                    // B, sequence, 1 = cover / 0 = uncover; sent twice in case one is lost, the receiver acts once
+                    val n = bossSeq++
+                    val pkt = byteArrayOf('B'.code.toByte(), (n and 0xFF).toByte(), (n shr 8 and 0xFF).toByte(),
+                        if (bossOn) '1'.code.toByte() else '0'.code.toByte())
+                    sender.execute {
+                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+                        Thread.sleep(30)
+                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+                    }
+                    note = if (bossOn) "老板键开着：三指上滑回游戏" else "回到游戏"
+                    show()
+                }
+            }
+        }
+        val mine = gathering || bossOn
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) gathering = false
+        return mine
+    }
+
+    private fun meanY(ev: MotionEvent): Float = (0 until ev.pointerCount).map { ev.getY(it) }.average().toFloat()
 
     private fun receive() {
         val buf = ByteArray(65535)
@@ -205,6 +278,7 @@ class TouchpadActivity : Activity() {
                 addrs[best]?.let { a -> sender.execute { runCatching { sock.send(DatagramPacket(byteArrayOf('S'.code.toByte()), 1, a)) } } }
             }
             note = when {
+                bossOn -> "老板键开着：三指上滑回游戏"
                 best == null -> "正在连 iPhone…"
                 best == "127.0.0.1" -> "直连 iPhone"
                 else -> "经电脑（来回 ${(seen[best]?.us ?: 0) / 1000} 毫秒）"
