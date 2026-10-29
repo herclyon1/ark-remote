@@ -374,8 +374,9 @@ public enum ClickerNotice {
 /// 老板键 (10-29): optional local cover image (Documents/boss-cover.jpg, not bundled in git) kept in Notification Center as a quiet notification.
 /// The touchpad's boss key pulls Notification Center over the game (which stays in front, only inactive, so it does not
 /// reconnect) and long-presses this notification, which opens the picture large. Notification Center on the outer
-/// display is plain black with no wallpaper behind it (10-29), so the picture has to come in a notification. Posted again
-/// whenever the App runs (opened, or the 连点 shortcut), so it stays the newest, near the top of the list.
+/// display is plain black with no wallpaper behind it (10-29), so the picture has to come in a notification. Posted
+/// whenever the App runs (opened, or the 连点 shortcut) if it is not in Notification Center already; the boss key finds
+/// it on the screen by its red thumbnail wherever it sits in the list.
 public enum BossNotice {
     static let id = "boss-picture"
 
@@ -406,6 +407,10 @@ public enum BossNotice {
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional || status == .ephemeral,
               let src = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("boss-cover.jpg"), FileManager.default.fileExists(atPath: src.path) else { return }
+        // already there: leave it. Replacing it (remove, then add) lost the picture: the store keeps one file per
+        // picture content, removing the old notification deleted that file, and the new one pointed at nothing — no
+        // thumbnail, "Was unable to generate thumbnail … doesn't exist" (SpringBoard, simulator 10-29, A found it)
+        if await center.deliveredNotifications().contains(where: { $0.request.identifier == id }) { return }
         // the attachment moves its file into the notification store: hand it a copy
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("boss-cover-\(UUID().uuidString).jpg")
         guard (try? FileManager.default.copyItem(at: src, to: copy)) != nil,
@@ -415,7 +420,6 @@ public enum BossNotice {
         content.attachments = [picture]
         // straight into Notification Center: no banner, no sound, does not light the screen
         content.interruptionLevel = .passive
-        center.removeDeliveredNotifications(withIdentifiers: [id])
         try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }
