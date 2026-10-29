@@ -230,6 +230,10 @@ class TouchpadActivity : Activity() {
             }
         }
         val mine = gathering || bossOn
+        // the system took the fingers away mid-swipe (MIUI's three-finger gestures do, 10-29): say so instead of nothing
+        if (ev.actionMasked == MotionEvent.ACTION_CANCEL && gathering && !gatherFired) {
+            note = "三指被红米系统截走了（Settings › Additional settings › Gesture shortcuts 里的三指手势）"; show()
+        }
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) gathering = false
         return mine
     }
