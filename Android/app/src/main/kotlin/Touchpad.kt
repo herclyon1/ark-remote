@@ -272,7 +272,15 @@ class TouchpadActivity : Activity() {
             }
             try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
             val now = SystemClock.elapsedRealtime()
-            val best = seen.filter { now - it.value.at < 2500 && it.value.ready }.minByOrNull { it.value.us }?.key
+            // the Redmi's own receiver whenever it can tap, else stay where we are while it answers, else the quickest.
+            // Comparing round trips made it flap (10-29): one slow answer from the Redmi (it was fetching a screenshot)
+            // sent everything to the Mac, then back, each switch asking for a fresh start
+            val fresh = seen.filter { now - it.value.at < 2500 && it.value.ready }
+            val best = when {
+                "127.0.0.1" in fresh -> "127.0.0.1"
+                target != null && target in fresh -> target
+                else -> fresh.minByOrNull { it.value.us }?.key
+            }
             if (best != target) { target = best; pictured = null; lastAsk = 0 }
             if (best != null && pictured != best && now - lastAsk > 4000) {
                 lastAsk = now
