@@ -46,6 +46,12 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
 
     /* SKIP @bridge */public func onLaunch() {
         logger.debug("onLaunch")
+        #if os(iOS)
+        // the 老板键 picture into Notification Center (BossNotice) at launch too: SwiftUI reports no scene phase change
+        // for the first activation, so onResume does not run on a cold start
+        BossNotice.install()
+        Task { await ClickerNotice.ask(); await BossNotice.post() }
+        #endif
     }
 
     /* SKIP @bridge */public func onResume() {

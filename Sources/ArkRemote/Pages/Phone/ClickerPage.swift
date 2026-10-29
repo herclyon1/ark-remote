@@ -379,6 +379,21 @@ public enum ClickerNotice {
 public enum BossNotice {
     static let id = "boss-picture"
 
+    /// Notifications the App posts while it is in front are dropped unless a delegate says how to show them, not even
+    /// kept in Notification Center (the simulator's log, 10-29: "Saving notification … NO"); set once at launch.
+    public static func install() {
+        UNUserNotificationCenter.current().delegate = Presenter.shared
+    }
+
+    final class Presenter: NSObject, UNUserNotificationCenterDelegate, Sendable {
+        static let shared = Presenter()
+        func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                    willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+            // the picture goes straight into the list; the 连点 shortcut's result keeps its banner
+            notification.request.identifier == BossNotice.id ? [.list] : [.banner, .list]
+        }
+    }
+
     public static func post() async {
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
