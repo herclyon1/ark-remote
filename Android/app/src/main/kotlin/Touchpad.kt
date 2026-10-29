@@ -39,6 +39,7 @@ import java.util.concurrent.Executors
 /// 老板键 (10-29): three fingers swiped down together cover the game with the picture he chose (the receiver pulls the
 /// iPhone's Notification Center over 原神, so the game is only inactive, never sent to the background, which would make
 /// it reconnect and reload); three fingers swiped up take it off again. While it is on nothing else reaches the iPhone.
+/// Three fingers swiped up with nothing covering the game go to the iPhone's home screen (the Home button).
 class TouchpadActivity : Activity() {
     companion object {
         const val PORT = 8942
@@ -206,6 +207,19 @@ class TouchpadActivity : Activity() {
                         runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
                     }
                     note = if (bossOn) "老板键开着：三指上滑回游戏" else "回到游戏"
+                    show()
+                } else if (dy < -BOSS_SWIPE && !bossOn) {
+                    // three fingers up with nothing covering the game: the iPhone's home screen (10-29 the bottom band
+                    // that used to give the home swipe is gone). H, sequence; sent twice, the receiver acts once
+                    gatherFired = true
+                    val n = bossSeq++
+                    val pkt = byteArrayOf('H'.code.toByte(), (n and 0xFF).toByte(), (n shr 8 and 0xFF).toByte())
+                    sender.execute {
+                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+                        Thread.sleep(30)
+                        runCatching { sock.send(DatagramPacket(pkt, pkt.size, to)) }
+                    }
+                    note = "回 iPhone 桌面"
                     show()
                 }
             }
