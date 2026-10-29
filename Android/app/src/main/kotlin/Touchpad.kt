@@ -3,7 +3,6 @@ package ark.remote
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
@@ -18,7 +17,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import java.net.DatagramPacket
@@ -32,7 +30,7 @@ import java.util.concurrent.Executors
 
 /// 触控板 (10-29): he plays 原神 on the iPhone's outer display in class with the iPhone shut, and wants the Redmi in his
 /// hands as a touchpad with two fingers or more (walk + turn the camera / cast). The whole Redmi screen stands for the
-/// game picture on the iPhone, a dimmed copy of it underneath, and every finger goes out as one UDP packet the moment it
+/// game picture on the iPhone (plain black: he wants nothing on it, 10-29), and every finger goes out as one UDP packet the moment it
 /// moves (~/Money/手机迁移/桌面整理/ios_touchpad.py has the format): to the Redmi's own Termux (tp_redmi.py, straight to
 /// the iPhone over the Wi-Fi they share, ~6 ms) when it is up, else to the Mac (~34 ms, 10-29 measured), whichever
 /// answers and can tap. Opening the page starts tp_redmi.py through Termux's RUN_COMMAND; it quits 15 min after the last
@@ -69,7 +67,6 @@ class TouchpadActivity : Activity() {
     private var parts: Array<ByteArray?> = arrayOf()
     private var lastBack = 0L
     private lateinit var label: TextView
-    private lateinit var bg: ImageView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,13 +76,11 @@ class TouchpadActivity : Activity() {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        bg = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY; alpha = 0.55f }
         val pad = View(this)
         label = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 12f; setBackgroundColor(0x88000000.toInt()); setPadding(24, 6, 24, 6)
             setOnClickListener { pictured = null; lastAsk = 0 }
         }
-        root.addView(bg, FrameLayout.LayoutParams(-1, -1))
         root.addView(pad, FrameLayout.LayoutParams(-1, -1))
         root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         setContentView(root)
@@ -105,7 +100,6 @@ class TouchpadActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
-        startTermux()
         val configured = buildList {
             addAll(HOSTS)
             getSharedPreferences("touchpad", MODE_PRIVATE).getString("hosts", "")
@@ -115,6 +109,13 @@ class TouchpadActivity : Activity() {
         configured.forEach { h -> runCatching { addrs[h] = InetSocketAddress(InetAddress.getByName(h), PORT) } }
         Thread(::receive).start()
         Thread(::pinger).start()
+    }
+
+    // every time the page comes up, not only when it is first made: a page left open behind another App came back
+    // without calling Termux (10-29 08:5x it stayed on the Mac). tp_redmi.py quits at once when one is already running
+    override fun onResume() {
+        super.onResume()
+        startTermux()
     }
 
     @Deprecated("Deprecated in Java")
@@ -180,10 +181,7 @@ class TouchpadActivity : Activity() {
                     if (parts.all { it != null }) {
                         val blob = parts.fold(ByteArray(0)) { a, p -> a + p!! }
                         parts = arrayOf()
-                        val hl = (blob[0].toInt() and 0xFF) or ((blob[1].toInt() and 0xFF) shl 8)
-                        val bmp = BitmapFactory.decodeByteArray(blob, 2 + hl, blob.size - 2 - hl)
                         pictured = host
-                        main.post { bg.setImageBitmap(bmp) }
                     }
                 }
                 'E' -> { note = String(d, 1, d.size - 1); show() }
@@ -210,7 +208,7 @@ class TouchpadActivity : Activity() {
                 best == null -> "正在连 iPhone…"
                 best == "127.0.0.1" -> "直连 iPhone"
                 else -> "经电脑（来回 ${(seen[best]?.us ?: 0) / 1000} 毫秒）"
-            } + "  · 点这行刷新画面 · 返回两次退出"
+            } + "  · 返回两次退出"
             show()
         }
     }

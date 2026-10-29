@@ -147,6 +147,15 @@ android {
             isDebuggable = false // can be set to true for debugging release build, but needs to be false when uploading to store
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // fast: only for putting a change on his Redmi over adb (gradle :app:assembleFast). Same signing key, so it
+        // installs over the release build without uninstalling; no R8 shrinking, which took most of a ~4 min build
+        // for a one-file change (the owner, 10-29: 「最好十几秒几十秒搞完」). Libraries have no fast type: use release.
+        create("fast") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            matchingFallbacks += listOf("release")
+        }
     }
 }
 
