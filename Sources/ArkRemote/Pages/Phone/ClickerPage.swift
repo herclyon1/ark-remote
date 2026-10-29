@@ -375,8 +375,10 @@ public enum ClickerNotice {
 /// The touchpad's boss key pulls Notification Center over the game (which stays in front, only inactive, so it does not
 /// reconnect) and long-presses this notification, which opens the picture large. Notification Center on the outer
 /// display is plain black with no wallpaper behind it (10-29), so the picture has to come in a notification. Posted
-/// whenever the App runs (opened, or the 连点 shortcut) if it is not in Notification Center already; the boss key finds
-/// it on the screen by its red thumbnail wherever it sits in the list.
+/// afresh whenever the App runs (opened, the 连点 shortcut, or the touchpad launching it in the background after the boss
+/// key): an old one sinks. 10-30 the iPhone's log showed the one posted 10-29 15:41 put into the History section, fifth
+/// group down, after two restarts; pulled down, Notification Center showed only the newest, and the boss key found no
+/// picture with Do Not Disturb off too. The boss key finds it on the screen by its red thumbnail.
 public enum BossNotice {
     static let id = "boss-picture"
 
@@ -391,36 +393,52 @@ public enum BossNotice {
         func userNotificationCenter(_ center: UNUserNotificationCenter,
                                     willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
             // the picture goes straight into the list; the 连点 shortcut's result keeps its banner
-            notification.request.identifier == BossNotice.id ? [.list] : [.banner, .list]
+            notification.request.identifier.hasPrefix(BossNotice.id) ? [.list] : [.banner, .list]
         }
     }
 
     // launch and becoming active both post at start-up; two adds of the same id at once lose one ("Repository could not
-    // save notification due to mismatched revision numbers", simulator 10-29): one at a time
+    // save notification due to mismatched revision numbers", simulator 10-29): one at a time, and not twice in a row
     @MainActor private static var posting = false
+    @MainActor private static var postedAt = Date.distantPast
 
     @MainActor public static func post() async {
-        if posting { return }
+        if posting || Date().timeIntervalSince(postedAt) < 5 { return }
         posting = true
-        defer { posting = false }
+        // launched in the background by the touchpad: finish before iOS suspends the App again
+        let task = UIApplication.shared.beginBackgroundTask(withName: "boss-picture")
+        defer {
+            posting = false
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        }
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional || status == .ephemeral,
-              let src = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("boss-cover.jpg"), FileManager.default.fileExists(atPath: src.path) else { return }
-        // already there: leave it. Replacing it (remove, then add) lost the picture: the store keeps one file per
-        // picture content, removing the old notification deleted that file, and the new one pointed at nothing — no
-        // thumbnail, "Was unable to generate thumbnail … doesn't exist" (SpringBoard, simulator 10-29, A found it)
-        if await center.deliveredNotifications().contains(where: { $0.request.identifier == id }) { return }
+              let src = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("boss-cover.jpg"), FileManager.default.fileExists(atPath: src.path),
+              var jpeg = try? Data(contentsOf: src), jpeg.count > 2 else { return }
+        // a new notification each time, then the old ones go. The store keeps one file per picture content, so removing
+        // an old notification with the same picture deleted the new one's file too and it had no thumbnail ("Was unable
+        // to generate thumbnail … doesn't exist", SpringBoard, simulator 10-29, A found it). A comment segment with a
+        // fresh id right after the JPEG's start marker makes every copy's content different; viewers skip comments
+        let note = Data(UUID().uuidString.utf8)
+        jpeg.insert(contentsOf: Data([0xFF, 0xFE, 0, UInt8(note.count + 2)]) + note, at: 2)
         // the attachment moves its file into the notification store: hand it a copy
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("boss-cover-\(UUID().uuidString).jpg")
-        guard (try? FileManager.default.copyItem(at: src, to: copy)) != nil,
+        guard (try? jpeg.write(to: copy)) != nil,
               let picture = try? UNNotificationAttachment(identifier: "picture", url: copy) else { return }
         let content = UNMutableNotificationContent()
         content.title = "老板键"
         content.attachments = [picture]
+        // its own stack, not under the 连点 shortcut's banners
+        content.threadIdentifier = id
         // straight into Notification Center: no banner, no sound, does not light the screen
         content.interruptionLevel = .passive
-        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        let fresh = "\(id)-\(UUID().uuidString)"
+        guard (try? await center.add(UNNotificationRequest(identifier: fresh, content: content, trigger: nil))) != nil
+        else { return }
+        postedAt = Date()
+        let old = await center.deliveredNotifications().map(\.request.identifier).filter { $0.hasPrefix(id) && $0 != fresh }
+        center.removeDeliveredNotifications(withIdentifiers: old)
     }
 }
 #endif

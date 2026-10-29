@@ -51,6 +51,11 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         // for the first activation, so onResume does not run on a cold start
         BossNotice.install()
         Task { await ClickerNotice.ask(); await BossNotice.post() }
+        // the 老板键 window (BossPiP) on a cold start too, once the window is up
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            BossPiP.shared.start()
+        }
         #endif
     }
 
@@ -64,6 +69,9 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         #if os(iOS)
         // the 老板键 picture back on top of Notification Center (BossNotice); asks for notifications the first time
         Task { await ClickerNotice.ask(); await BossNotice.post() }
+        // the 老板键 window (BossPiP): Picture in Picture can only start while the App is in front; it then stays,
+        // 0.1 pt tall, behind the game
+        Task { @MainActor in BossPiP.shared.start() }
         #endif
     }
 
