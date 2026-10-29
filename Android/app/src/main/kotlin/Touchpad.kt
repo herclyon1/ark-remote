@@ -87,8 +87,8 @@ class TouchpadActivity : Activity() {
     private var gatherFired = false
     private var firstDownAt = 0L
     private var bossSeq = 0
-    // pointer ids that came down in the edge band
-    private val edgeIds = HashSet<Int>()
+    // pointer ids that came down in the edge band → where they came down
+    private val edgeIds = HashMap<Int, Float>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -174,7 +174,7 @@ class TouchpadActivity : Activity() {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = ev.actionIndex
-                if (ev.getY(i) >= edgeTop) edgeIds += ev.getPointerId(i) else edgeIds -= ev.getPointerId(i)
+                if (ev.getY(i) >= edgeTop) edgeIds[ev.getPointerId(i)] = ev.getY(i) else edgeIds -= ev.getPointerId(i)
             }
         }
         val gone = when (ev.actionMasked) {
@@ -186,12 +186,14 @@ class TouchpadActivity : Activity() {
         b.put('T'.code.toByte()); b.putShort((seq++).toShort())
         for (i in 0 until ev.pointerCount) {
             if (gone == -2 || i == gone) continue
-            // 2 = a finger that started in the edge band and is still in it: the receiver puts it on the iPhone's
-            // bottom edge (receivers older than this read it as an ordinary finger at the bottom of the picture)
-            val atEdge = ev.getPointerId(i) in edgeIds && ev.getY(i) >= edgeTop
-            b.put(ev.getPointerId(i).toByte()); b.put(if (atEdge) 2 else 1)
+            // 2 = a finger that came down in the edge band: it starts on the iPhone's bottom edge and moves up with the
+            // finger, y = 1 - how far it has come up (10-29: pinned to the edge while still in the band, a swipe up
+            // only slid along the bottom, 「只有一个光标在底下动」). Older receivers read it as an ordinary finger.
+            val start = edgeIds[ev.getPointerId(i)]
+            val y = if (start != null) 1f - (start - ev.getY(i)) / edgeTop else ev.getY(i) / edgeTop
+            b.put(ev.getPointerId(i).toByte()); b.put(if (start != null) 2 else 1)
             b.putShort(((ev.getX(i) / v.width).coerceIn(0f, 1f) * 65535).toInt().toShort())
-            b.putShort(((ev.getY(i) / edgeTop).coerceIn(0f, 1f) * 65535).toInt().toShort())
+            b.putShort((y.coerceIn(0f, 1f) * 65535).toInt().toShort())
         }
         val data = b.array().copyOf(b.position())
         sender.execute { runCatching { sock.send(DatagramPacket(data, data.size, to)) } }

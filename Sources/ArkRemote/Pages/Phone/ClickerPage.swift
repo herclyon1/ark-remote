@@ -355,7 +355,7 @@ struct ClickerPage: View {
 /// a notification banner does show there.
 public enum ClickerNotice {
     /// Asks once, from the 连点 page, so the shortcut can post later without the App in front.
-    static func ask() async {
+    public static func ask() async {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
     }
 
@@ -368,6 +368,33 @@ public enum ClickerNotice {
         // One banner at a time: a new picture replaces the last one in Notification Center.
         center.removeDeliveredNotifications(withIdentifiers: ["clicker-shot"])
         try? await center.add(UNNotificationRequest(identifier: "clicker-shot", content: content, trigger: nil))
+    }
+}
+
+/// 老板键 (10-29): optional local cover image (Documents/boss-cover.jpg, not bundled in git) kept in Notification Center as a quiet notification.
+/// The touchpad's boss key pulls Notification Center over the game (which stays in front, only inactive, so it does not
+/// reconnect) and long-presses this notification, which opens the picture large. Notification Center on the outer
+/// display is plain black with no wallpaper behind it (10-29), so the picture has to come in a notification. Posted again
+/// whenever the App runs (opened, or the 连点 shortcut), so it stays the newest, near the top of the list.
+public enum BossNotice {
+    static let id = "boss-picture"
+
+    public static func post() async {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard status == .authorized || status == .provisional || status == .ephemeral,
+              let src = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("boss-cover.jpg"), FileManager.default.fileExists(atPath: src.path) else { return }
+        // the attachment moves its file into the notification store: hand it a copy
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("boss-cover-\(UUID().uuidString).jpg")
+        guard (try? FileManager.default.copyItem(at: src, to: copy)) != nil,
+              let picture = try? UNNotificationAttachment(identifier: "picture", url: copy) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "老板键"
+        content.attachments = [picture]
+        // straight into Notification Center: no banner, no sound, does not light the screen
+        content.interruptionLevel = .passive
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }
 #endif

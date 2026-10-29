@@ -16,6 +16,8 @@ struct ToggleClickerIntent: AppIntent {
     // and creeps from tap to tap, 「还不如之前的那个电脑上面那个老的方法」.
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let reply = try await ClickerLink.send(["cmd": "toggle"])
+        // the 老板键 picture back on top of Notification Center (BossNotice), after the toggle so the clicking starts first
+        await BossNotice.post()
         return .result(dialog: IntentDialog(stringLiteral: reply.summary))
     }
 }

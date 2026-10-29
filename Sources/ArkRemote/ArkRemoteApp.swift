@@ -55,6 +55,10 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         #if !os(Android) && canImport(UIKit)
         Task { @MainActor in TouchProbe.install() }
         #endif
+        #if os(iOS)
+        // the 老板键 picture back on top of Notification Center (BossNotice); asks for notifications the first time
+        Task { await ClickerNotice.ask(); await BossNotice.post() }
+        #endif
     }
 
     /* SKIP @bridge */public func onPause() {
