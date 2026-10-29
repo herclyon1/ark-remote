@@ -394,7 +394,14 @@ public enum BossNotice {
         }
     }
 
-    public static func post() async {
+    // launch and becoming active both post at start-up; two adds of the same id at once lose one ("Repository could not
+    // save notification due to mismatched revision numbers", simulator 10-29): one at a time
+    @MainActor private static var posting = false
+
+    @MainActor public static func post() async {
+        if posting { return }
+        posting = true
+        defer { posting = false }
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional || status == .ephemeral,
