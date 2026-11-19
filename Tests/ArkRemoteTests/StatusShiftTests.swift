@@ -141,7 +141,7 @@ import XCTest
         let a = StatusCommands.actions(d, ask: Binding(get: { ask }, set: { ask = $0 }),
                                        storedQueue: Binding(get: { queue }, set: { queue = $0 }),
                                        edits: Binding(get: { edits }, set: { edits = $0 }))
-        let q = try XCTUnwrap(a.startEchoFarm(1, "09:30"))
+        let q = try XCTUnwrap(a.startEchoFarm(1, "09:30", nil))
         XCTAssertEqual(q.body["until"]?.string, "08:30", "the machine's clock")
         XCTAssertTrue(q.message.contains("到 09:30"), "the phone's clock in the question: \(q.message)")
         XCTAssertFalse(q.message.contains("机器时间"))
@@ -164,15 +164,92 @@ import XCTest
                                        storedQueue: Binding(get: { queue }, set: { queue = $0 }),
                                        edits: Binding(get: { edits }, set: { edits = $0 }))
         XCTAssertEqual(Set(d.bosses.map(\.id)).count, d.bosses.count, "every menu choice has its own tag")
-        let w = try XCTUnwrap(a.startEchoFarm(StatusBoss.weeklyBase + 1, "09:30"))
+        let w = try XCTUnwrap(a.startEchoFarm(StatusBoss.weeklyBase + 1, "09:30", nil))
         XCTAssertEqual(w.body["boss"]?.number, 1, "the 战歌重奏 position, not the menu tag")
         XCTAssertEqual(w.body["weekly"]?.bool, true)
         XCTAssertEqual(w.body["name"]?.string, "周本第 1 个 · 天演溯心")
         XCTAssertTrue(w.message.contains("周本第 1 个"), w.message)
-        let o = try XCTUnwrap(a.startEchoFarm(1, "09:30"))
+        let o = try XCTUnwrap(a.startEchoFarm(1, "09:30", nil))
         XCTAssertEqual(o.body["boss"]?.number, 1)
         XCTAssertNil(o.body["weekly"], "an overworld boss goes out as before")
         XCTAssertEqual(o.body["name"]?.string, "天傀劫煞")
+    }
+
+    /// 2026-11-20 (relay echofarm.py target_*): 按主词条收工 sends the stat, the set ('' = any) and the count, and the question
+    /// says the count ends it and the time is only the latest stop. Defects guarded: a target that never reaches the
+    /// relay (it would farm by time and say 「到点了」), and a question that reads as 「刷到 HH:MM」.
+    func testEchoFarmByStatSendsTheTarget() throws {
+        var ask: StatusAsk? = nil
+        var queue = "早班"
+        var edits: [String: EWEdit] = [:]
+        var d = StatusData()
+        d.machineOff = false
+        d.bosses = statusBosses + [StatusBoss(index: 2, name: "周本第 2 个 · 千傀重楼", weekly: true)]
+        let a = StatusCommands.actions(d, ask: Binding(get: { ask }, set: { ask = $0 }),
+                                       storedQueue: Binding(get: { queue }, set: { queue = $0 }),
+                                       edits: Binding(get: { edits }, set: { edits = $0 }))
+        let s = try XCTUnwrap(a.startEchoFarm(StatusBoss.weeklyBase + 2, "09:15",
+                                              StatusEchoTarget(stat: "治疗效果加成", set: "茜染怀想之花", count: 30)))
+        XCTAssertEqual(s.body["target_stat"]?.string, "治疗效果加成")
+        XCTAssertEqual(s.body["target_set"]?.string, "茜染怀想之花")
+        XCTAssertEqual(s.body["target_count"]?.number, 30)
+        XCTAssertEqual(s.body["weekly"]?.bool, true)
+        XCTAssertTrue(s.message.contains("捡满 30 个「茜染怀想之花·治疗效果加成」才停"), s.message)
+        XCTAssertTrue(s.message.contains("最晚也在 09:15 停"), s.message)
+        let any = try XCTUnwrap(a.startEchoFarm(1, "09:15", StatusEchoTarget(stat: "生命", set: "", count: 5)))
+        XCTAssertEqual(any.body["target_set"]?.string, "", "any set goes out as ''")
+        XCTAssertTrue(any.message.contains("捡满 5 个「生命」"), any.message)
+        let byTime = try XCTUnwrap(a.startEchoFarm(1, "09:15", nil))
+        XCTAssertNil(byTime.body["target_count"], "a farm by time sends no target")
+        XCTAssertTrue(byTime.message.contains("到 09:15"), byTime.message)
+        XCTAssertEqual(Set(statusEchoStats).count, 6)
+        XCTAssertEqual(Set(statusEchoSets), Set(WuwaSchema.setIcons.keys), "the sets the relay reads are the app's set icons")
+    }
+
+    /// The relay's 刷声骸 of a farm by main stat reaches the page: the target, the counts and the estimate; a farm by
+    /// time has none of them. Defect guarded: 已出 / 目标数 not read, so the page shows only a time left.
+    func testEchoFarmByStatIsRead() throws {
+        let guardState = SharedStateGuard()
+        defer { guardState.restore() }
+        func snap(_ farm: String) throws -> JSONValue {
+            try JSONValue.parse("""
+                {"at": \(Int(nowMs() / 1000) - 60), "config": {"MAA": {"关卡": "1-7"}}, "queues": [],
+                 "relay": {"今天跳过队列": [], "最近指令": [], "刷声骸": \(farm)}}
+                """)
+        }
+        let byStat = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30", "目标词条": "治疗效果加成", "目标套装": "茜染怀想之花", "目标数": 30, "已出": 4, "总捡": 61, "未读出": 2, "参考剩余分钟": 412}"#),
+                          at: Self.machineAt("05:00"))
+        let ef = try XCTUnwrap(byStat.echoFarm)
+        XCTAssertTrue(ef.byStat)
+        XCTAssertEqual([ef.targetStat, ef.targetSet, ef.targetName], ["治疗效果加成", "茜染怀想之花", "茜染怀想之花·治疗效果加成"])
+        XCTAssertEqual([ef.targetCount, ef.got, ef.picked, ef.unread], [30, 4, 61, 2])
+        XCTAssertEqual(ef.etaMinutes, 412)
+        let noEta = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30", "目标词条": "生命", "目标套装": "", "目标数": 3, "已出": 0, "总捡": 0, "未读出": 0, "参考剩余分钟": null}"#),
+                         at: Self.machineAt("05:00"))
+        XCTAssertNil(noEta.echoFarm?.etaMinutes, "null before the first pickup")
+        let byTime = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30"}"#),
+                          at: Self.machineAt("05:00"))
+        XCTAssertEqual(byTime.echoFarm?.byStat, false)
+    }
+
+    /// The words under a farm by main stat: the estimate is said to be one and never says 完成; the unread are said not
+    /// to count; a target already met says it is about to stop.
+    func testEchoFarmCountNote() {
+        XCTAssertEqual(statusMinutesText(0), "不到 1 分钟")
+        XCTAssertEqual(statusMinutesText(45), "45 分钟")
+        XCTAssertEqual(statusMinutesText(120), "2 小时")
+        XCTAssertEqual(statusMinutesText(125), "2 小时 5 分")
+        var ef = StatusEchoFarm(name: "千傀重楼", from: "03:30", until: "08:15")
+        ef.targetStat = "治疗效果加成"; ef.targetCount = 30; ef.got = 4; ef.picked = 61; ef.unread = 2; ef.etaMinutes = 412
+        let n = statusEchoCountNote(ef)
+        XCTAssertTrue(n.contains("这一趟捡到 61 个"), n)
+        XCTAssertTrue(n.contains("2 个没读出（不算数）"), n)
+        XCTAssertTrue(n.contains("参考") && n.contains("6 小时 52 分") && n.contains("捡满才停"), n)
+        XCTAssertFalse(n.contains("完成"), n)
+        ef.etaMinutes = nil; ef.picked = 0; ef.unread = 0; ef.got = 0
+        XCTAssertTrue(statusEchoCountNote(ef).contains("估不出"), statusEchoCountNote(ef))
+        ef.got = 30
+        XCTAssertTrue(statusEchoCountNote(ef).contains("几分钟内收工"), statusEchoCountNote(ef))
     }
 
     /// The 早班 / 晚班 control has no title, and since the 班次 list shows every shift nothing on 状态 changes when it is

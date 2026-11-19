@@ -114,6 +114,16 @@ extension StatusData {
                                         untilLocal: localClock(fromMachineFull: until),
                                         fromDate: from.isEmpty ? nil : machineDate(full: from),
                                         untilDate: machineDate(full: until))
+            // by main stat (relay phone.py 刷声骸, 2026-11-20): absent on a farm by time
+            if let n = ef["目标数"]?.number, n >= 1 {
+                d.echoFarm?.targetCount = Int(n)
+                d.echoFarm?.targetStat = ef["目标词条"]?.string ?? ""
+                d.echoFarm?.targetSet = ef["目标套装"]?.string ?? ""
+                d.echoFarm?.got = Int(ef["已出"]?.number ?? 0)
+                d.echoFarm?.picked = Int(ef["总捡"]?.number ?? 0)
+                d.echoFarm?.unread = Int(ef["未读出"]?.number ?? 0)
+                if let eta = ef["参考剩余分钟"], !eta.isNull, let v = eta.number { d.echoFarm?.etaMinutes = Int(v) }
+            }
         }
 
         // shifts

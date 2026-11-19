@@ -15,6 +15,11 @@ struct StatusPage: View {
     /// The 刷声骸 end on the phone's clock (the page uses one clock, the phone's); sent converted to the machine's. Starts at
     /// the moment the old machine-clock default 08:30 named.
     @State var echoUntil = phoneHHMM(fromMachine: "08:30")
+    /// 按主词条收工 and its choices (2026-11-20): off is the old farm by time. 30 is the owner's own number (Gemini B chat 9108).
+    @State var echoByStat = false
+    @State var echoStat = "治疗效果加成"
+    @State var echoSet = ""
+    @State var echoCount = 30
     @State var echoNewUntil = ""
     /// The question of the command button just pressed, shown as a confirmationDialog drawn from that button (`StatusAsking`;
     /// reference P10 / N9: Calendar's discard confirmation; HIG Action sheets "Use an action sheet — not an alert — to
@@ -232,11 +237,14 @@ struct StatusPage: View {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("正在刷「\(ef.name)」")
-                    #if !os(Android)
-                    echoFarmProgress(ef)
-                    #endif
-                    // the phone's clock only, as every time on the page (审查 B4)
-                    Text("刷到 \(ef.untilLocal) 为止" + (ef.fromLocal.isEmpty ? "" : "，\(ef.fromLocal) 开始"))
+                    if ef.byStat {
+                        echoFarmCount(ef)
+                    } else {
+                        echoFarmProgress(ef)
+                    }
+                    // the phone's clock only, as every time on the page (审查 B4); by stat 到 is the latest stop, not the end
+                    Text((ef.byStat ? "没捡够最晚也在 \(ef.untilLocal) 停" : "刷到 \(ef.untilLocal) 为止")
+                         + (ef.fromLocal.isEmpty ? "" : "，\(ef.fromLocal) 开始"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button("改收工时刻") { confirm = actions.changeEchoFarmUntil(newUntil(ef)) }
@@ -253,11 +261,22 @@ struct StatusPage: View {
         }
     }
 
-    #if !os(Android)
     /// While farming: the time left and how far along, as Clock's running timer shows its time left over a ring (his
     /// iPhone Duo, 10-26 03:34; HIG Progress indicators "When possible, use a determinate progress indicator."; review
-    /// 10-26 #3). The system's timer progress view and timer text run by themselves; nothing here redraws them.
+    /// 10-26 #3). iOS: the system's timer progress view and timer text run by themselves; nothing here redraws them.
+    /// Android (2026-11-20, his only phone is the Redmi): skip-ui has neither, which kept this iOS-only; a plain
+    /// determinate bar and 「还剩 X 小时 Y 分」, redrawn by the page's 30 s tick.
     @ViewBuilder private func echoFarmProgress(_ ef: StatusEchoFarm) -> some View {
+        #if os(Android)
+        let _ = tick
+        if let end = ef.untilDate, end > Date() {
+            if let start = ef.fromDate, start < end {
+                ProgressView(value: min(1.0, max(0.0, Date().timeIntervalSince(start) / end.timeIntervalSince(start))))
+            }
+            Text("还剩 " + statusMinutesText(Int(end.timeIntervalSinceNow / 60)))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        #else
         if let end = ef.untilDate, end > Date() {
             if let start = ef.fromDate, start < end {
                 ProgressView(timerInterval: start...end) {
@@ -270,8 +289,17 @@ struct StatusPage: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+        #endif
     }
-    #endif
+
+    /// Farming by main stat (relay, 2026-11-20): a bar of 已出 / 目标数 - the only thing that ends it - and under it what
+    /// this farm picked up, the unread and the relay's estimate, said to be one (statusEchoCountNote). The counts are the
+    /// relay's last look (every few minutes), not live.
+    @ViewBuilder private func echoFarmCount(_ ef: StatusEchoFarm) -> some View {
+        ProgressView(value: Double(min(ef.got, ef.targetCount)), total: Double(ef.targetCount))
+        Text("「\(ef.targetName)」已出 \(ef.got) / \(ef.targetCount) 个")
+        Text(statusEchoCountNote(ef)).font(.footnote).foregroundStyle(.secondary)
+    }
 
     /// The 收工 time 改收工时刻 sends, on the phone's clock: the one picked below, else the machine's current 到 on that clock.
     private func newUntil(_ ef: StatusEchoFarm) -> String { echoNewUntil.isEmpty ? phoneHHMM(fromMachine: ef.until) : echoNewUntil }
@@ -565,18 +593,46 @@ struct StatusPage: View {
                 }
                 .pickerStyle(.menu)
                 .menuValueGrey()
+                // by main stat (relay, 2026-11-20): stop once this farm has picked up so many of one stat (and set) - the
+                // owner's 「收工要确认真的刷到」; the time below becomes the latest it runs
+                Toggle(isOn: $echoByStat) {
+                    rowTitle("按主词条收工", "捡满想要的才停")
+                }
+                if echoByStat {
+                    Picker(selection: $echoStat) {
+                        ForEach(statusEchoStats, id: \.self) { st in Text(st).tag(st) }
+                    } label: {
+                        Text("主词条")
+                    }
+                    .pickerStyle(.menu)
+                    .menuValueGrey()
+                    Picker(selection: $echoSet) {
+                        Text("不限套装").tag("")
+                        ForEach(statusEchoSets, id: \.self) { st in Text(st).tag(st) }
+                    } label: {
+                        Text("套装")
+                    }
+                    .pickerStyle(.menu)
+                    .menuValueGrey()
+                    Stepper(value: $echoCount, in: 1...statusEchoMaxCount) {
+                        Text("要几个：\(echoCount)")
+                    }
+                }
                 // view.js:174-176 echoFarmBlock: title + explanation left, the time right of them; picked, not typed. The
                 // hint is the one fact the name does not give, in one short clause (HIG Lists and tables: "Keep item text
                 // succinct"; 到点收工 is the row name itself)
                 HStack(spacing: 12) {
-                    rowTitle("刷到几点", "已过算明天")
+                    rowTitle(echoByStat ? "最晚刷到几点" : "刷到几点", "已过算明天")
                     DatePicker("刷到几点", selection: hhmmBinding($echoUntil, else: phoneHHMM(fromMachine: "08:30")),
                                displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
-                Button("开始刷") { confirm = actions.startEchoFarm(bossIndex, echoUntil) }
-                    .disabled(StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil) != nil)
-                    .modifier(StatusAsking(ask: $confirm, anchor: "echo_farm", confirm: actions.confirm))
+                Button("开始刷") {
+                    confirm = actions.startEchoFarm(bossIndex, echoUntil,
+                                                    echoByStat ? StatusEchoTarget(stat: echoStat, set: echoSet, count: echoCount) : nil)
+                }
+                .disabled(StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil) != nil)
+                .modifier(StatusAsking(ask: $confirm, anchor: "echo_farm", confirm: actions.confirm))
             }
         } header: {
             // 4C is the players' word for a 4-cost echo: said in plain words
@@ -586,6 +642,7 @@ struct StatusPage: View {
             if data.echoFarm == nil {
                 let why = StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil)
                 Text((["先列「讨伐强敌」，再列周本，都按游戏里列表的顺序排。刷的期间不花波片、不领周本奖励。"]
+                        + (echoByStat ? ["按主词条收工：只数这一趟捡到的，不算背包里原有的；捡起时的提示读不出的不算数。"] : [])
                         + (why.map { [$0] } ?? []))
                         .joined(separator: "\n"))
             }

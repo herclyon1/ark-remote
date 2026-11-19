@@ -104,10 +104,63 @@ struct StatusEchoFarm: Hashable {
     /// 从 / 到 on the phone's clock (「明天 08:30」 when not today), for the notice (审查 B4).
     var fromLocal: String = ""
     var untilLocal: String = ""
-    /// 从 / 到 as moments, for the time left and how far along on iOS (review 10-26 #3); nil when unreadable.
+    /// 从 / 到 as moments, for the time left and how far along (review 10-26 #3); nil when unreadable.
     var fromDate: Date? = nil
     var untilDate: Date? = nil
+    /// Farming by main stat (relay echofarm.py, 2026-11-20): 目标词条 / 目标套装 ('' = any set) / 目标数, and what the
+    /// relay last counted off the pickup toasts: 已出 (the target's), 总捡 (all), 未读出 (could have been the target).
+    /// 到 is then the latest stop, not the end. 0 目标数 = the old way, by time.
+    var targetStat: String = ""
+    var targetSet: String = ""
+    var targetCount: Int = 0
+    var got: Int = 0
+    var picked: Int = 0
+    var unread: Int = 0
+    /// 参考剩余分钟: the relay's estimate at this farm's pace - shown, never what ends the farm; nil before any pickup.
+    var etaMinutes: Int? = nil
+    var byStat: Bool { targetCount > 0 }
+    /// 「茜染怀想之花·治疗效果加成」, or the stat alone.
+    var targetName: String { targetSet.isEmpty ? targetStat : "\(targetSet)·\(targetStat)" }
 }
+
+/// 「2 小时 5 分」 / 「45 分钟」 / 「不到 1 分钟」 for a span of minutes (the farm's time left and the relay's estimate).
+func statusMinutesText(_ minutes: Int) -> String {
+    if minutes < 1 { return "不到 1 分钟" }
+    if minutes < 60 { return "\(minutes) 分钟" }
+    let h = minutes / 60, m = minutes % 60
+    return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分"
+}
+
+/// The grey line under a farm by main stat's bar: what this farm picked up, the unread, and the relay's estimate - said
+/// to be one, and that only the count ends it (the owner, 2026-11-20: a time from a probability is not 「完成」).
+func statusEchoCountNote(_ ef: StatusEchoFarm) -> String {
+    var s = "这一趟捡到 \(ef.picked) 个"
+    if ef.unread > 0 { s += "，\(ef.unread) 个没读出（不算数）" }
+    if ef.got >= ef.targetCount {
+        s += "；已经够了，几分钟内收工"
+    } else if let eta = ef.etaMinutes {
+        s += "；参考：按这一趟的速度大约还要 \(statusMinutesText(eta))，捡满才停"
+    } else {
+        s += "；还没捡到声骸，估不出要多久"
+    }
+    return s
+}
+
+/// What a farm by main stat stops on (echo_farm's target_stat / target_set / target_count).
+struct StatusEchoTarget: Hashable {
+    var stat: String
+    var set: String      // '' = any set
+    var count: Int
+}
+
+/// The 4-cost main stats the relay reads off the toast (echofarm.py ECHO_STATS), in the game's words.
+let statusEchoStats = ["治疗效果加成", "暴击", "暴击伤害", "攻击", "生命", "防御"]
+/// The sonata sets the relay tells apart by the toast's badge (echofarm.py ECHO_SETS): WuwaSchema.setIcons' list reversed,
+/// so the newest (the ones still farmed) come first.
+let statusEchoSets = ["茜染怀想之花", "镜影流电之瞬", "衔梦照世之心", "冥途夜行之灯", "清邪荡煞之心", "羽落空尘之歌",
+                      "剪心辑梦之影", "雪落无声之愿", "听唤语义之愿", "斑驳粉饰之沫", "长路启航之星"]
+/// The relay's range for target_count (echofarm.py MAX_TARGET).
+let statusEchoMaxCount = 500
 
 /// A 4C boss: 序号 = position in the game's 讨伐强敌 list.
 struct StatusBoss: Hashable, Identifiable {
@@ -195,7 +248,7 @@ struct StatusActions {
     var stopAll: () -> StatusAsk? = { nil }
     var selectQueue: (String) -> Void = { _ in }
     var setRunsToday: (String, Bool) -> Void = { _, _ in }        // queue name, on
-    var startEchoFarm: (Int, String) -> StatusAsk? = { _, _ in nil }   // boss index, until HH:MM
+    var startEchoFarm: (Int, String, StatusEchoTarget?) -> StatusAsk? = { _, _, _ in nil }   // boss index, until HH:MM, by stat
     var changeEchoFarmUntil: (String) -> StatusAsk? = { _ in nil }
     var stopEchoFarm: () -> StatusAsk? = { nil }
     var confirm: (StatusAsk) -> Void = { _ in }

@@ -92,7 +92,7 @@ enum StatusCommands {
                 : .object(["action": .string("skip_today"), "queue": .string(name), "day": .string(statusBeijingToday())])
             note(edits, StatusSwitchID.queue(name), label: label, on: on, body: body)
         }
-        a.startEchoFarm = { boss, until in
+        a.startEchoFarm = { boss, until, target in
             // 开始刷 stays disabled until both are valid, with the reason under the section (echoFarmProblem); this guard
             // only keeps a stray call from sending (view.js:1228 / :1239 said it in a toast)
             // `until` is the phone's clock (the page's one clock); the relay reads the machine's (echofarm.py resolve_until)
@@ -111,6 +111,19 @@ enum StatusCommands {
             var body: [String: JSONValue] = ["action": .string("echo_farm"), "confirmed": .bool(true),
                                              "boss": .int(pick?.index ?? boss), "until": .string(m), "name": .string(nm)]
             if pick?.weekly == true { body["weekly"] = .bool(true) }
+            // by main stat (relay echofarm.py start, 2026-11-20): it stops once this farm has picked up `count` of them;
+            // `until` is then the latest it runs. The relay refuses an unknown stat or set and a count out of 1...500.
+            if let tg = target {
+                body["target_stat"] = .string(tg.stat)
+                body["target_set"] = .string(tg.set)
+                body["target_count"] = .int(tg.count)
+                let want = tg.set.isEmpty ? tg.stat : "\(tg.set)·\(tg.stat)"
+                return StatusAsk(
+                    title: "开始刷？",
+                    message: "刷「\(nm)」，这一趟捡满 \(tg.count) 个「\(want)」才停；没捡够最晚也在 \(t) 停。期间到点的班次可能和它抢游戏。",
+                    ok: "开始刷", body: .object(body),
+                    okText: "已派：捡满 \(tg.count) 个才停，最晚 \(t)", anchor: "echo_farm")
+            }
             return StatusAsk(
                 // the relay holds no queue back for a farm (审查 B14: echofarm is read only by commands / engine tick / shutdown /
                 // phone, relay grep): a shift that comes due runs as usual
