@@ -8,10 +8,17 @@
 # it from the Mac in 16 ranges at once (fast-serve.py, fast-fetch.sh): ~640 KB/s instead of ~90.
 #   Android/fast-install.sh            build and install
 #   NOBUILD=1 Android/fast-install.sh  install the APK already built
-set -eu
+#   ALLOW_DROP="原因" Android/fast-install.sh  install even though the Redmi's build has commits this one lacks
+# The Redmi is found by redmi_adb.py probe, never at a fixed address: Android's wireless debugging port is a random one
+# in 30000-49999 and changes each time it is switched on (11-20: 36095, 42623, 38657 in one morning; the old
+# DEV=<redmi-ip>:5555 default was never it). Before anything is sent, redmi_adb.py check-lineage: the commit this
+# APK was built from (assets/ark_build.gitrev) has to contain the one installed on the Redmi, or the install would take
+# features off the phone (11-20: main's 58 went over the clicker branch's 57 and 触控板, 老板键, 蓝牙连点 were gone).
+set -euo pipefail
 cd "$(dirname "$0")"
-DEV=${DEV:?请设置 DEV=<redmi-ip:port>}
 ADB=${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}
+REDMI=${REDMI_ADB_PY:-$HOME/Money/手机迁移/dsh_web/redmi_adb.py}
+REPO=$(cd .. && pwd)
 # the Mac's Tailscale address, where the Redmi downloads from: MAC env > ~/.config/ark/push.env > tailscale ip -4
 if [ -z "${MAC:-}" ] && [ -f "$HOME/.config/ark/push.env" ]; then
     MAC=$(sed -n 's/^ARK_MAC_TS_IP=//p' "$HOME/.config/ark/push.env" | head -1 | tr -d "\"' ")
@@ -33,14 +40,43 @@ T=$TX/home/fastinst
 t0=$(date +%s)
 
 if [ -z "${NOBUILD:-}" ]; then
-    if skip gradle -p . -I fast-swift.init.gradle.kts :app:assembleFast -q 2>&1 | grep -E "^e: |error:"; then exit 1; fi
+    # the build's own exit status decides: a failure whose lines are not 「e: 」/「error:」 used to fall through and
+    # install the APK of the build before
+    if ! log=$(skip gradle -p . -I fast-swift.init.gradle.kts :app:assembleFast -q 2>&1); then
+        printf '%s\n' "$log" | grep -E "^e: |error:" || printf '%s\n' "$log" | tail -20
+        echo "编译没过，没装" >&2
+        exit 1
+    fi
 fi
 t1=$(date +%s)
+# --json: stdout is the JSON alone; the exit status is the verdict (0 found, 1 scan incomplete, 2 none in the whole
+# range, 3 open but not paired, 4 Tailscale) and only 0 has a serial
+probe_rc=0
+probe=$(python3 "$REDMI" probe --json) || probe_rc=$?
+DEV=$(printf '%s' "$probe" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null || true)
+if [ "$probe_rc" -ne 0 ] || [ -z "$DEV" ]; then
+    printf '%s' "$probe" | python3 -c 'import json, sys; print("\n".join("  " + l for l in json.load(sys.stdin)["log"]))' >&2 || true
+    echo "redmi_adb.py probe 退出码 $probe_rc：没找到红米，没装（2=整段扫完确无，3=没配对，4=Tailscale，1=没扫完）" >&2
+    [ "$probe_rc" -ne 0 ] || probe_rc=1
+    exit "$probe_rc"
+fi
+lin_rc=0
+python3 "$REDMI" check-lineage "$APK" --pkg $PKG --repo "$REPO" || lin_rc=$?
+if [ "$lin_rc" -ne 0 ]; then
+    if [ "$lin_rc" -eq 5 ] && [ -n "${ALLOW_DROP:-}" ]; then
+        echo "ALLOW_DROP：$ALLOW_DROP，照装"
+    else
+        echo "血缘检查没过（退出码 $lin_rc），没装" >&2
+        exit "$lin_rc"
+    fi
+fi
 mkdir -p "$KEEP"
 size=$(stat -f%z "$APK")
 sum=$(md5 -q "$APK")
-base=$("$ADB" -s "$DEV" shell pm path $PKG | head -1 | sed 's/^package://' | tr -d '\r')
-have=$("$ADB" -s "$DEV" shell "md5sum $base" | cut -d' ' -f1)
+# not installed / unreadable: empty, and the whole APK goes (pipefail would otherwise end the script right here)
+paths=$("$ADB" -s "$DEV" shell pm path $PKG) || paths=""
+base=$(printf '%s\n' "$paths" | sed -n 's/^package://p' | tr -d '\r' | head -1)
+have=$("$ADB" -s "$DEV" shell "md5sum $base" | cut -d' ' -f1) || have=""
 want=$([ -f "$KEEP/last.apk" ] && md5 -q "$KEEP/last.apk" || echo none)
 if [ "$have" = "$sum" ]; then
     echo "红米上装的就是这一版，不用装"
@@ -68,12 +104,22 @@ if [ $what = patch ]; then
 else
     make="mv got new.apk"
 fi
-"$ADB" -s "$DEV" shell "chmod 644 /data/local/tmp/ark-fetch.sh; run-as com.termux sh -c 'mkdir -p $T && cd $T && \
-sh /data/local/tmp/ark-fetch.sh http://$MAC:$PORT/send $bytes got $parts && $make && md5sum new.apk'" \
-    | grep -q "$sum" || { echo "红米上拼出来的包不对，没装"; exit 1; }
+# into a variable, not piped to grep -q: under pipefail, grep -q leaving at the first match can kill adb with
+# SIGPIPE and turn a good package into 「不对」
+made=$("$ADB" -s "$DEV" shell "chmod 644 /data/local/tmp/ark-fetch.sh; run-as com.termux sh -c 'mkdir -p $T && cd $T && \
+sh /data/local/tmp/ark-fetch.sh http://$MAC:$PORT/send $bytes got $parts && $make && md5sum new.apk'") || true
+case "$made" in
+    *"$sum"*) ;;
+    *) echo "红米上拼出来的包不对，没装"; exit 1 ;;
+esac
 t2=$(date +%s)
-"$ADB" -s "$DEV" shell "run-as com.termux cat $T/new.apk | pm install -r -S $size" | tail -1
-"$ADB" -s "$DEV" shell "run-as com.termux rm -f $T/new.apk"
+res=$("$ADB" -s "$DEV" shell "run-as com.termux cat $T/new.apk | pm install -r -S $size" 2>&1) || true
+"$ADB" -s "$DEV" shell "run-as com.termux rm -f $T/new.apk" || true
+printf '%s\n' "$res" | tail -1
+case "$res" in
+    *Success*) ;;
+    *) echo "pm install 没说 Success，没装上" >&2; exit 1 ;;
+esac
 cp "$APK" "$KEEP/last.apk"
 t3=$(date +%s)
 echo "编译 $((t1 - t0)) 秒，传$sent并拼好 $((t2 - t1)) 秒，装 $((t3 - t2)) 秒，共 $((t3 - t0)) 秒"

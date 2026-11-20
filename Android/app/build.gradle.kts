@@ -94,6 +94,12 @@ android {
         buildConfig = true
     }
 
+    // assets/ark_build.gitrev (arkGitRev below) is stored, not deflated: redmi_adb.py can then find the commit in the
+    // phone's base.apk with grep when the phone has no unzip
+    androidResources {
+        noCompress.add("gitrev")
+    }
+
     lint {
         disable.add("Instantiatable")
         disable.add("MissingPermission")
@@ -156,6 +162,47 @@ android {
             isShrinkResources = false
             matchingFallbacks += listOf("release")
         }
+    }
+}
+
+// assets/ark_build.gitrev in every APK: the commit it was built from, 「ARK_GIT_REV=<40 hex>\nDIRTY=<0|1>\n」.
+// 11-20: a 58 built from main went over the Redmi's 57 from d-1027-clicker-backup, and 28 commits of features
+// (触控板, 老板键, 蓝牙连点, 格子测速) left the phone with nothing to stop it. redmi_adb.py (install, check-lineage) reads
+// this file from the new APK and from the phone's base.apk and refuses an install whose commit does not contain the
+// phone's. DIRTY=1: the working tree had uncommitted changes to tracked files (the build's own Package.resolved
+// counts too), so the APK is that commit plus local edits. versionName and versionCode are not touched.
+abstract class ArkGitRevTask : DefaultTask() {
+    @get:Input abstract val rev: Property<String>
+    @get:Input abstract val dirty: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val dir = outputDir.get().asFile
+        dir.deleteRecursively()
+        dir.mkdirs()
+        File(dir, "ark_build.gitrev").writeText("ARK_GIT_REV=${rev.get()}\nDIRTY=${dirty.get()}\n")
+    }
+}
+
+// git runs when the task's inputs are read, so every build writes the commit it is built from; without git (or
+// outside a checkout) the file says unknown and redmi_adb.py goes by the repo's HEAD, as for the APKs before this
+val arkGitHead = providers.exec {
+    commandLine("git", "-C", projectDir.absolutePath, "rev-parse", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { out -> out.trim().takeIf { Regex("[0-9a-f]{40}").matches(it) } ?: "unknown" }
+val arkGitDirty = providers.exec {
+    commandLine("git", "-C", projectDir.absolutePath, "status", "--porcelain", "--untracked-files=no")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { out -> if (out.isBlank()) "0" else "1" }
+
+androidComponents {
+    onVariants { variant ->
+        val task = tasks.register<ArkGitRevTask>("arkGitRev" + variant.name.replaceFirstChar { it.uppercase() }) {
+            rev.set(arkGitHead)
+            dirty.set(arkGitDirty)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(task, ArkGitRevTask::outputDir)
     }
 }
 
