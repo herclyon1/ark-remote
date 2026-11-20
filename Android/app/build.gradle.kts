@@ -186,7 +186,8 @@ abstract class ArkGitRevTask : DefaultTask() {
 }
 
 // git runs when the task's inputs are read, so every build writes the commit it is built from; without git (or
-// outside a checkout) the file says unknown and redmi_adb.py goes by the repo's HEAD, as for the APKs before this
+// outside a checkout) the file says unknown, and redmi_adb.py then checks every commit whose Skip.env has this APK's
+// versionCode, as for the APKs before this (never the repo's HEAD: that let 58 over 57 on 11-20)
 val arkGitHead = providers.exec {
     commandLine("git", "-C", projectDir.absolutePath, "rev-parse", "HEAD")
     isIgnoreExitValue = true

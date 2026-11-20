@@ -18,6 +18,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ADB=${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}
 REDMI=${REDMI_ADB_PY:-$HOME/Money/手机迁移/dsh_web/redmi_adb.py}
+export REDMI_ADB="$ADB"         # redmi_adb.py talks to the Redmi through the same adb as this script
+# an ALLOW_DROP of only spaces is no reason: trimmed, it is empty and the lineage refusal stands
+DROP=$(printf '%s' "${ALLOW_DROP:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 REPO=$(cd .. && pwd)
 # the Mac's Tailscale address, where the Redmi downloads from: MAC env > ~/.config/ark/push.env > tailscale ip -4
 if [ -z "${MAC:-}" ] && [ -f "$HOME/.config/ark/push.env" ]; then
@@ -48,6 +51,10 @@ if [ -z "${NOBUILD:-}" ]; then
         exit 1
     fi
 fi
+if [ ! -f "$APK" ]; then
+    echo "找不到 $APK（NOBUILD=1 时要先编过一次），没装" >&2
+    exit 1
+fi
 t1=$(date +%s)
 # --json: stdout is the JSON alone; the exit status is the verdict (0 found, 1 scan incomplete, 2 none in the whole
 # range, 3 open but not paired, 4 Tailscale) and only 0 has a serial
@@ -58,9 +65,9 @@ if [ ! -f "$REDMI" ]; then
 fi
 probe_rc=0
 probe=$(python3 "$REDMI" probe --json) || probe_rc=$?
-DEV=$(printf '%s' "$probe" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null || true)
+DEV=$(printf '%s' "$probe" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null) || DEV=""
 if [ "$probe_rc" -ne 0 ] || [ -z "$DEV" ]; then
-    printf '%s' "$probe" | python3 -c 'import json, sys; print("\n".join("  " + l for l in json.load(sys.stdin)["log"]))' >&2 || true
+    printf '%s' "$probe" | python3 -c 'import json, sys; print("\n".join("  " + l for l in json.load(sys.stdin)["log"]))' >&2 2>/dev/null || true
     echo "redmi_adb.py probe 退出码 $probe_rc：没找到红米，没装（2=整段扫完确无，3=没配对，4=Tailscale，1=没扫完）" >&2
     [ "$probe_rc" -ne 0 ] || probe_rc=1
     exit "$probe_rc"
@@ -68,8 +75,8 @@ fi
 lin_rc=0
 python3 "$REDMI" check-lineage "$APK" --pkg $PKG --repo "$REPO" || lin_rc=$?
 if [ "$lin_rc" -ne 0 ]; then
-    if [ "$lin_rc" -eq 5 ] && [ -n "${ALLOW_DROP:-}" ]; then
-        echo "ALLOW_DROP：$ALLOW_DROP，照装"
+    if [ "$lin_rc" -eq 5 ] && [ -n "$DROP" ]; then
+        echo "ALLOW_DROP：$DROP，照装"
     else
         echo "血缘检查没过（退出码 $lin_rc），没装" >&2
         exit "$lin_rc"
@@ -80,8 +87,15 @@ size=$(stat -f%z "$APK")
 sum=$(md5 -q "$APK")
 # not installed / unreadable: empty, and the whole APK goes (pipefail would otherwise end the script right here)
 paths=$("$ADB" -s "$DEV" shell pm path $PKG) || paths=""
-base=$(printf '%s\n' "$paths" | sed -n 's/^package://p' | tr -d '\r' | head -1)
-have=$("$ADB" -s "$DEV" shell "md5sum $base" | cut -d' ' -f1) || have=""
+# split APKs list several paths: base.apk is the one the patch is made against
+all=$(printf '%s\n' "$paths" | sed -n 's/^package://p' | tr -d '\r')
+base=$(printf '%s\n' "$all" | grep '/base\.apk$' | head -1) || base=""
+[ -n "$base" ] || base=$(printf '%s\n' "$all" | head -1)
+have=""
+if [ -n "$base" ]; then
+    # </dev/null: adb shell must not read this script's stdin; an empty $base would have left md5sum reading it
+    have=$("$ADB" -s "$DEV" shell "md5sum $base" </dev/null | cut -d' ' -f1) || have=""
+fi
 want=$([ -f "$KEEP/last.apk" ] && md5 -q "$KEEP/last.apk" || echo none)
 if [ "$have" = "$sum" ]; then
     echo "红米上装的就是这一版，不用装"
@@ -90,10 +104,10 @@ fi
 rm -f "$KEEP/send"
 if [ "$have" = "$want" ]; then
     zstd -q -f -9 --long=27 --patch-from="$KEEP/last.apk" "$APK" -o "$KEEP/send"
-    what=patch
+    what="patch"
 else
     cp "$APK" "$KEEP/send"      # the Redmi has some other build: the whole APK, once
-    what=full
+    what="full"
 fi
 bytes=$(stat -f%z "$KEEP/send")
 sent=$([ $what = patch ] && echo "补丁 $((bytes / 1024)) KB" || echo "整包 $((bytes / 1048576)) MB")
