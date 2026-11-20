@@ -48,6 +48,7 @@ struct PhonePage: View {
     var data: PhonePageData
     var actions: PhonePageActions = PhonePageActions()
 
+    @Environment(\.openURL) var openURL
     @State var pasteShown = false
     @State var pasteText = ""
     @State var clearShown = false
@@ -143,6 +144,42 @@ struct PhonePage: View {
     }
     #endif
 
+    #if os(Android)
+    /// 蓝牙连点 (10-29): the Redmi as the iPhone's Bluetooth mouse (Android/app/src/main/kotlin/BtMouse.kt), so the
+    /// iPhone's clicker no longer needs the Mac. He opens it by hand before playing (owner, 10-29); it turns itself
+    /// off after 30 min without clicking.
+    @ViewBuilder private var btMouseSection: some View {
+        Section {
+            Button("蓝牙连点") {
+                if let url = URL(string: "arkremote://btmouse") { openURL(url) }
+            }
+            // 触控板 (10-29, Android/app/src/main/kotlin/Touchpad.kt): the Redmi as the iPhone's multi-finger touchpad
+            Button("触控板") {
+                if let url = URL(string: "arkremote://touchpad") { openURL(url) }
+            }
+        } header: {
+            Text("玩游戏")
+        } footer: {
+            Text("在 iPhone 上连点前点一下打开；30 分钟没在点会自己关。")
+        }
+    }
+    #endif
+
+    /// 格子测速 (10-28): the full-screen page that times finding + tapping each home-screen cell, so the most used App
+    /// goes to the quickest cell. It opens by the App's own link, arkremote://grid: Darwin/Sources/Main.swift covers
+    /// the App with it on iPhone, GridTestActivity (Android/app/src/main/kotlin/GridTest.kt) on Android.
+    @ViewBuilder private var gridTestSection: some View {
+        Section {
+            Button("格子测速") {
+                if let url = URL(string: "arkremote://grid") { openURL(url) }
+            }
+        } header: {
+            Text("桌面")
+        } footer: {
+            Text("单手拿着，量桌面每一格找到并点中要多久，用来定常用的 App 放哪一格。")
+        }
+    }
+
     /// 游戏账号: the two game keys.
     @ViewBuilder private var accountSection: some View {
         Section {
@@ -179,6 +216,8 @@ struct PhonePage: View {
         #if os(Android)
         List {
             thisPhoneSection
+            btMouseSection
+            gridTestSection
             linkSection
             accountSection
         }
@@ -188,6 +227,7 @@ struct PhonePage: View {
             #if os(iOS)
             clickerSection
             #endif
+            gridTestSection
         } second: {
             linkSection
             accountSection
