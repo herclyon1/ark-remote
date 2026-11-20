@@ -96,7 +96,7 @@ enum StatusCommands {
             // 开始刷 stays disabled until both are valid, with the reason under the section (echoFarmProblem); this guard
             // only keeps a stray call from sending (view.js:1228 / :1239 said it in a toast)
             // `until` is the phone's clock (the page's one clock); the relay reads the machine's (echofarm.py resolve_until)
-            guard echoFarmProblem(boss: boss, until: until) == nil, let t = statusTimeHHMM(until),
+            guard echoFarmProblem(boss: boss, until: until, target: target) == nil, let t = statusTimeHHMM(until),
                   let m = machineHHMM(fromPhone: t) else { return nil }
             // `boss` is the menu's tag (StatusBoss.id): a weekly boss goes out as its 战歌重奏 position with weekly: true
             let pick = data.bosses.first(where: { $0.id == boss }) ?? statusBosses.first(where: { $0.id == boss })
@@ -138,6 +138,15 @@ enum StatusCommands {
             // machineHHMM(fromPhone:) takes the phone time's next coming moment, which resolve_until reads the same way, so
             // 「already past」 is judged on the phone's clock the user picked on
             let past = v <= phoneHHMM(Date())
+            // a farm by main stat stops on its count; this moves only the latest it runs (relay retime, same field)
+            if data.echoFarm?.byStat == true {
+                return StatusAsk(
+                    title: "改最晚时刻？",
+                    message: past ? "已过 \(v)，没捡够最晚会到明天 \(v) 才停。" : "没捡够最晚在 \(v) 停。",
+                    ok: "改",
+                    body: .object(["action": .string("echo_farm_until"), "until": .string(m)]), okText: "最晚时刻已改",
+                    anchor: "echo_farm_until")
+            }
             return StatusAsk(
                 title: "改收工时刻？",
                 message: past ? "已过 \(v)，会到明天 \(v) 才收工。"
@@ -173,9 +182,10 @@ enum StatusCommands {
 
     /// Why 开始刷 cannot be pressed yet, or nil (view.js:1228 / :1239 said these in a toast; HIG Entering data: "make the
     /// button available only after people enter the data you require").
-    static func echoFarmProblem(boss: Int, until: String) -> String? {
+    static func echoFarmProblem(boss: Int, until: String, target: StatusEchoTarget? = nil) -> String? {
         if boss <= 0 { return "先选 boss 再填时刻" }
         if statusTimeHHMM(until) == nil { return "时刻填成 08:30 这种" }
+        if let t = target, let why = statusEchoTargetProblem(t) { return why }
         return nil
     }
 

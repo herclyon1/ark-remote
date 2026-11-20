@@ -131,17 +131,47 @@ func statusMinutesText(_ minutes: Int) -> String {
     return m == 0 ? "\(h) 小时" : "\(h) 小时 \(m) 分"
 }
 
+/// 「还剩 45 分钟」 / 「还剩不到 1 分钟」: a space between the words and a number only, never between two Chinese words.
+func statusSpan(_ lead: String, _ minutes: Int) -> String {
+    minutes < 1 ? lead + statusMinutesText(minutes) : "\(lead) \(statusMinutesText(minutes))"
+}
+
+/// 要几个 as typed: ASCII or full-width digits, 1...statusEchoMaxCount; nil for anything else (the month card's day field
+/// reads the same way, MonthCardRows.leftValue).
+func statusEchoCount(_ text: String) -> Int? {
+    var s = ""
+    for u in text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+        if u.value >= 0xFF10 && u.value <= 0xFF19, let a = Unicode.Scalar(u.value - 0xFEE0) {
+            s.unicodeScalars.append(a)
+        } else {
+            s.unicodeScalars.append(u)
+        }
+    }
+    guard (1...3).contains(s.count), s.allSatisfy({ $0.isASCII && $0.isNumber }), let x = Int(s),
+          (1...statusEchoMaxCount).contains(x) else { return nil }
+    return x
+}
+
+/// Why a target would be refused, before it is sent (the relay refuses the same: echofarm.py start); nil when fine.
+func statusEchoTargetProblem(_ t: StatusEchoTarget) -> String? {
+    if !statusEchoStats.contains(t.stat) { return "先选主词条" }
+    if !t.set.isEmpty && !statusEchoSets.contains(t.set) { return "套装要从列表里选" }
+    if !(1...statusEchoMaxCount).contains(t.count) { return "要几个填 1 到 \(statusEchoMaxCount) 的整数" }
+    return nil
+}
+
 /// The grey line under a farm by main stat's bar: what this farm picked up, the unread, and the relay's estimate - said
 /// to be one, and that only the count ends it (the owner, 2026-11-20: a time from a probability is not 「完成」).
 func statusEchoCountNote(_ ef: StatusEchoFarm) -> String {
+    if ef.picked == 0 { return "还没捡到声骸，估不出要多久，捡满才停" }
     var s = "这一趟捡到 \(ef.picked) 个"
     if ef.unread > 0 { s += "，\(ef.unread) 个没读出（不算数）" }
     if ef.got >= ef.targetCount {
         s += "；已经够了，几分钟内收工"
     } else if let eta = ef.etaMinutes {
-        s += "；参考：按这一趟的速度大约还要 \(statusMinutesText(eta))，捡满才停"
+        s += "；参考：按这一趟的速度" + statusSpan("大约还要", eta) + "，捡满才停"
     } else {
-        s += "；还没捡到声骸，估不出要多久"
+        s += "；暂时估不出要多久，捡满才停"
     }
     return s
 }

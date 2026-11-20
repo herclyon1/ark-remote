@@ -19,7 +19,9 @@ struct StatusPage: View {
     @State var echoByStat = false
     @State var echoStat = "治疗效果加成"
     @State var echoSet = ""
-    @State var echoCount = 30
+    /// 要几个 as typed (a number field, not a Stepper: skip-ui's Android Stepper has no press-and-hold repeat, so 30 to
+    /// 100 would be 70 taps on his Redmi; MonthCardRows' day field is the same kind of row).
+    @State var echoCountText = "30"
     @State var echoNewUntil = ""
     /// The question of the command button just pressed, shown as a confirmationDialog drawn from that button (`StatusAsking`;
     /// reference P10 / N9: Calendar's discard confirmation; HIG Action sheets "Use an action sheet — not an alert — to
@@ -247,7 +249,8 @@ struct StatusPage: View {
                          + (ef.fromLocal.isEmpty ? "" : "，\(ef.fromLocal) 开始"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Button("改收工时刻") { confirm = actions.changeEchoFarmUntil(newUntil(ef)) }
+                // a farm by main stat stops on its count: the time is only the latest it runs
+                Button(ef.byStat ? "改最晚时刻" : "改收工时刻") { confirm = actions.changeEchoFarmUntil(newUntil(ef)) }
                     .disabled(statusTimeHHMM(newUntil(ef)) == nil)
                     .modifier(StatusAsking(ask: $confirm, anchor: "echo_farm_until", confirm: actions.confirm))
                 Button("提前收工", role: .destructive) { confirm = actions.stopEchoFarm() }
@@ -273,7 +276,7 @@ struct StatusPage: View {
             if let start = ef.fromDate, start < end {
                 ProgressView(value: min(1.0, max(0.0, Date().timeIntervalSince(start) / end.timeIntervalSince(start))))
             }
-            Text("还剩 " + statusMinutesText(Int(end.timeIntervalSinceNow / 60)))
+            Text(statusSpan("还剩", safeInt(end.timeIntervalSinceNow / 60) ?? 0))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         #else
@@ -296,7 +299,7 @@ struct StatusPage: View {
     /// this farm picked up, the unread and the relay's estimate, said to be one (statusEchoCountNote). The counts are the
     /// relay's last look (every few minutes), not live.
     @ViewBuilder private func echoFarmCount(_ ef: StatusEchoFarm) -> some View {
-        ProgressView(value: Double(min(ef.got, ef.targetCount)), total: Double(ef.targetCount))
+        ProgressView(value: Double(min(max(ef.got, 0), ef.targetCount)), total: Double(ef.targetCount))
         Text("「\(ef.targetName)」已出 \(ef.got) / \(ef.targetCount) 个")
         Text(statusEchoCountNote(ef)).font(.footnote).foregroundStyle(.secondary)
     }
@@ -572,7 +575,7 @@ struct StatusPage: View {
                 // the picker beside the title, labels hidden: as its label, the two-line hint pushed iOS's time capsule
                 // under it, at the left (test pass 7)
                 HStack(spacing: 12) {
-                    rowTitle("改成刷到几点", "已过算明天；马上停按「提前收工」")
+                    rowTitle(ef.byStat ? "改成最晚刷到几点" : "改成刷到几点", "已过算明天；马上停按「提前收工」")
                     DatePicker("改成刷到几点", selection: hhmmBinding($echoNewUntil, else: phoneHHMM(fromMachine: ef.until)),
                                displayedComponents: .hourAndMinute)
                         .labelsHidden()
@@ -614,8 +617,10 @@ struct StatusPage: View {
                     }
                     .pickerStyle(.menu)
                     .menuValueGrey()
-                    Stepper(value: $echoCount, in: 1...statusEchoMaxCount) {
-                        Text("要几个：\(echoCount)")
+                    // Health's Add Data row, as the month card's: the name on the left, the number field taking the rest
+                    HStack(spacing: 12) {
+                        rowTitle("要几个", "这一趟捡满这么多才停")
+                        echoCountField
                     }
                 }
                 // view.js:174-176 echoFarmBlock: title + explanation left, the time right of them; picked, not typed. The
@@ -627,11 +632,8 @@ struct StatusPage: View {
                                displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
-                Button("开始刷") {
-                    confirm = actions.startEchoFarm(bossIndex, echoUntil,
-                                                    echoByStat ? StatusEchoTarget(stat: echoStat, set: echoSet, count: echoCount) : nil)
-                }
-                .disabled(StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil) != nil)
+                Button("开始刷") { confirm = actions.startEchoFarm(bossIndex, echoUntil, echoTarget) }
+                .disabled(StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil, target: echoTarget) != nil)
                 .modifier(StatusAsking(ask: $confirm, anchor: "echo_farm", confirm: actions.confirm))
             }
         } header: {
@@ -640,13 +642,31 @@ struct StatusPage: View {
         } footer: {
             // 打哪个's explanation; HIG Entering data: 开始刷 is grey until a boss and a time are there, and a line says why
             if data.echoFarm == nil {
-                let why = StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil)
+                let why = StatusCommands.echoFarmProblem(boss: bossIndex, until: echoUntil, target: echoTarget)
                 Text((["先列「讨伐强敌」，再列周本，都按游戏里列表的顺序排。刷的期间不花波片、不领周本奖励。"]
                         + (echoByStat ? ["按主词条收工：只数这一趟捡到的，不算背包里原有的；捡起时的提示读不出的不算数。"] : [])
                         + (why.map { [$0] } ?? []))
                         .joined(separator: "\n"))
             }
         }
+    }
+
+    /// What 开始刷 sends with 按主词条收工 on (nil off); a 要几个 that is not a number in range goes as 0, which
+    /// echoFarmProblem names under the section while 开始刷 stays grey.
+    private var echoTarget: StatusEchoTarget? {
+        echoByStat ? StatusEchoTarget(stat: echoStat, set: echoSet, count: statusEchoCount(echoCountText) ?? 0) : nil
+    }
+
+    /// 要几个: digits, right-aligned, the number pad (MonthCardRows.dayField's kind); the prompt gives the range.
+    @ViewBuilder private var echoCountField: some View {
+        let field = TextField("要几个", text: $echoCountText, prompt: Text("1–\(statusEchoMaxCount)"))
+            .multilineTextAlignment(.trailing)
+            .autocorrectionDisabled()
+        #if os(macOS)
+        field
+        #else
+        field.keyboardType(.numberPad)
+        #endif
     }
 
     /// A row's title with its grey explanation under it (web `<label>title<span class="hint">…</span></label>`), taking

@@ -114,15 +114,17 @@ extension StatusData {
                                         untilLocal: localClock(fromMachineFull: until),
                                         fromDate: from.isEmpty ? nil : machineDate(full: from),
                                         untilDate: machineDate(full: until))
-            // by main stat (relay phone.py 刷声骸, 2026-11-20): absent on a farm by time
-            if let n = ef["目标数"]?.number, n >= 1 {
-                d.echoFarm?.targetCount = Int(n)
-                d.echoFarm?.targetStat = ef["目标词条"]?.string ?? ""
+            // by main stat (relay phone.py 刷声骸, 2026-11-20): absent on a farm by time. A count is a JSON number only
+            // (JSONValue.number would read true as 1 and "" as 0) and through safeInt (edge audit 18); without a target
+            // stat it is shown as a farm by time rather than as 「「」已出 0 / 30 个」.
+            if let n = statusJSONCount(ef["目标数"]), n >= 1, let stat = ef["目标词条"]?.string, !stat.isEmpty {
+                d.echoFarm?.targetCount = n
+                d.echoFarm?.targetStat = stat
                 d.echoFarm?.targetSet = ef["目标套装"]?.string ?? ""
-                d.echoFarm?.got = Int(ef["已出"]?.number ?? 0)
-                d.echoFarm?.picked = Int(ef["总捡"]?.number ?? 0)
-                d.echoFarm?.unread = Int(ef["未读出"]?.number ?? 0)
-                if let eta = ef["参考剩余分钟"], !eta.isNull, let v = eta.number { d.echoFarm?.etaMinutes = Int(v) }
+                d.echoFarm?.got = max(0, statusJSONCount(ef["已出"]) ?? 0)
+                d.echoFarm?.picked = max(0, statusJSONCount(ef["总捡"]) ?? 0)
+                d.echoFarm?.unread = max(0, statusJSONCount(ef["未读出"]) ?? 0)
+                if let eta = statusJSONCount(ef["参考剩余分钟"]), eta >= 0 { d.echoFarm?.etaMinutes = eta }
             }
         }
 
@@ -390,6 +392,16 @@ extension StatusData {
 }
 
 /// view.js `/「([^」]+)」/.exec(text)[1]`: the first non-empty 「…」 in the text, nil when there is none.
+/// A whole number the relay sent as a JSON number (int, or a finite double in Int's range); nil for a string, a bool,
+/// null or a missing key.
+func statusJSONCount(_ v: JSONValue?) -> Int? {
+    switch v {
+    case .int(let i)?: return i
+    case .double(let d)?: return safeInt(d)
+    default: return nil
+    }
+}
+
 func statusFirstQuoted(_ text: String) -> String? {
     var from = text.startIndex
     while let a = text.range(of: "「", range: from..<text.endIndex) {

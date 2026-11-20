@@ -202,6 +202,15 @@ import XCTest
         let byTime = try XCTUnwrap(a.startEchoFarm(1, "09:15", nil))
         XCTAssertNil(byTime.body["target_count"], "a farm by time sends no target")
         XCTAssertTrue(byTime.message.contains("到 09:15"), byTime.message)
+        // a target the relay would refuse is not sent, and the reason is the one under the section
+        for bad in [StatusEchoTarget(stat: "治疗效果加成", set: "", count: 0), StatusEchoTarget(stat: "治疗效果加成", set: "", count: -1),
+                    StatusEchoTarget(stat: "治疗效果加成", set: "", count: 501), StatusEchoTarget(stat: "", set: "", count: 30),
+                    StatusEchoTarget(stat: "治疗", set: "", count: 30), StatusEchoTarget(stat: "生命", set: "茜染", count: 30)] {
+            XCTAssertNil(a.startEchoFarm(1, "09:15", bad), "\(bad) sent")
+            XCTAssertNotNil(StatusCommands.echoFarmProblem(boss: 1, until: "09:15", target: bad), "\(bad) has no reason")
+        }
+        XCTAssertNil(StatusCommands.echoFarmProblem(boss: 1, until: "09:15",
+                                                   target: StatusEchoTarget(stat: "生命", set: "", count: 500)))
         XCTAssertEqual(Set(statusEchoStats).count, 6)
         XCTAssertEqual(Set(statusEchoSets), Set(WuwaSchema.setIcons.keys), "the sets the relay reads are the app's set icons")
     }
@@ -230,6 +239,24 @@ import XCTest
         let byTime = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30"}"#),
                           at: Self.machineAt("05:00"))
         XCTAssertEqual(byTime.echoFarm?.byStat, false)
+        // only real numbers count, through safeInt; no stat means it is shown as a farm by time; counts never negative
+        for (farm, why) in [(#""目标词条": "生命", "目标数": true"#, "a bool is not a count"),
+                            (#""目标词条": "生命", "目标数": "30""#, "a string is not a count"),
+                            (#""目标词条": "生命", "目标数": 1e300"#, "out of Int's range (edge audit 18)"),
+                            (#""目标数": 30"#, "no target stat"),
+                            (#""目标词条": "", "目标数": 30"#, "an empty target stat")] {
+            let d = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30", "# + farm + "}"),
+                         at: Self.machineAt("05:00"))
+            XCTAssertEqual(d.echoFarm?.byStat, false, why)
+        }
+        let odd = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30", "目标词条": "生命", "目标数": 3, "已出": -2, "总捡": false, "未读出": "4", "参考剩余分钟": -5}"#),
+                       at: Self.machineAt("05:00"))
+        let o = try XCTUnwrap(odd.echoFarm)
+        XCTAssertEqual([o.got, o.picked, o.unread], [0, 0, 0], "negative and non-numbers read as 0")
+        XCTAssertNil(o.etaMinutes, "a negative estimate is none")
+        let empty = data(try snap(#"{"名字": "千傀重楼", "到": "2026-11-20 08:15", "从": "2026-11-20 03:30", "目标词条": "生命", "目标数": 3, "参考剩余分钟": ""}"#),
+                         at: Self.machineAt("05:00"))
+        XCTAssertNil(empty.echoFarm?.etaMinutes, "an empty string is not 0 minutes")
     }
 
     /// The words under a farm by main stat: the estimate is said to be one and never says 完成; the unread are said not
@@ -247,9 +274,24 @@ import XCTest
         XCTAssertTrue(n.contains("参考") && n.contains("6 小时 52 分") && n.contains("捡满才停"), n)
         XCTAssertFalse(n.contains("完成"), n)
         ef.etaMinutes = nil; ef.picked = 0; ef.unread = 0; ef.got = 0
-        XCTAssertTrue(statusEchoCountNote(ef).contains("估不出"), statusEchoCountNote(ef))
+        XCTAssertEqual(statusEchoCountNote(ef), "还没捡到声骸，估不出要多久，捡满才停")
+        ef.picked = 61
+        let noEta = statusEchoCountNote(ef)
+        XCTAssertTrue(noEta.contains("这一趟捡到 61 个") && noEta.contains("暂时估不出要多久"), noEta)
+        XCTAssertFalse(noEta.contains("还没捡到"), "61 picked up is not 「还没捡到」: \(noEta)")
         ef.got = 30
         XCTAssertTrue(statusEchoCountNote(ef).contains("几分钟内收工"), statusEchoCountNote(ef))
+        // a space between words and a number only
+        XCTAssertEqual(statusSpan("还剩", 0), "还剩不到 1 分钟")
+        XCTAssertEqual(statusSpan("还剩", 45), "还剩 45 分钟")
+        XCTAssertEqual(statusSpan("大约还要", 125), "大约还要 2 小时 5 分")
+        // 要几个: ASCII or full-width digits, 1...500
+        XCTAssertEqual(statusEchoCount("30"), 30)
+        XCTAssertEqual(statusEchoCount(" ３０ "), 30)
+        XCTAssertEqual(statusEchoCount("500"), 500)
+        for bad in ["", "0", "501", "-3", "²", "3.5", "三十", "1000"] {
+            XCTAssertNil(statusEchoCount(bad), "「\(bad)」 read as a count")
+        }
     }
 
     /// The 早班 / 晚班 control has no title, and since the 班次 list shows every shift nothing on 状态 changes when it is
