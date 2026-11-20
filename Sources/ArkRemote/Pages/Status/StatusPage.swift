@@ -169,6 +169,8 @@ struct StatusPage: View {
         // Android: a tap outside the time fields or back with the keyboard up checks them, as the web input's blur
         // (view.js:1235); without this the check waited for a tab switch
         .clearsFocusOnOutsideTap()
+        // iOS: the number pad of 要几个 has no return key; a Done bar puts it away (EndfieldPage, MonthCardRows)
+        .keyboardDone()
         // the title (the tab's name) is set by StatusTab's EWSaveBar
     }
 
@@ -576,7 +578,8 @@ struct StatusPage: View {
                 // under it, at the left (test pass 7)
                 HStack(spacing: 12) {
                     rowTitle(ef.byStat ? "改成最晚刷到几点" : "改成刷到几点", "已过算明天；马上停按「提前收工」")
-                    DatePicker("改成刷到几点", selection: hhmmBinding($echoNewUntil, else: phoneHHMM(fromMachine: ef.until)),
+                    DatePicker(ef.byStat ? "改成最晚刷到几点" : "改成刷到几点",
+                               selection: hhmmBinding($echoNewUntil, else: phoneHHMM(fromMachine: ef.until)),
                                displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
@@ -628,7 +631,8 @@ struct StatusPage: View {
                 // succinct"; 到点收工 is the row name itself)
                 HStack(spacing: 12) {
                     rowTitle(echoByStat ? "最晚刷到几点" : "刷到几点", "已过算明天")
-                    DatePicker("刷到几点", selection: hhmmBinding($echoUntil, else: phoneHHMM(fromMachine: "08:30")),
+                    DatePicker(echoByStat ? "最晚刷到几点" : "刷到几点",
+                               selection: hhmmBinding($echoUntil, else: phoneHHMM(fromMachine: "08:30")),
                                displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
@@ -659,9 +663,12 @@ struct StatusPage: View {
 
     /// 要几个: digits, right-aligned, the number pad (MonthCardRows.dayField's kind); the prompt gives the range.
     @ViewBuilder private var echoCountField: some View {
+        // a fixed width for three digits: in skip-ui's Android row the field would otherwise take half the row and push
+        // the two-line title beside it onto more lines
         let field = TextField("要几个", text: $echoCountText, prompt: Text("1–\(statusEchoMaxCount)"))
             .multilineTextAlignment(.trailing)
             .autocorrectionDisabled()
+            .frame(width: 96)
         #if os(macOS)
         field
         #else

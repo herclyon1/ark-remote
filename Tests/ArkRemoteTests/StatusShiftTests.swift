@@ -259,6 +259,16 @@ import XCTest
         XCTAssertNil(empty.echoFarm?.etaMinutes, "an empty string is not 0 minutes")
     }
 
+    /// 要几个 is a number pad field: iOS gives it no return key, so the page needs the Done bar (as the 终末地 and 月卡
+    /// pages with number fields); and with 按主词条收工 the time pickers say 最晚 to VoiceOver too, as their rows do.
+    func testEchoCountFieldCanBePutAwayAndPickersSayLatest() throws {
+        let code = try RepoFiles.lines("Sources/ArkRemote/Pages/Status/StatusPage.swift").joined(separator: "\n")
+        XCTAssertTrue(code.contains("field.keyboardType(.numberPad)") && code.contains(".keyboardDone()"),
+                      "a number pad field without the Done bar")
+        XCTAssertTrue(code.contains(#"DatePicker(echoByStat ? "最晚刷到几点" : "刷到几点""#), "the start picker's label")
+        XCTAssertTrue(code.contains(#"DatePicker(ef.byStat ? "改成最晚刷到几点" : "改成刷到几点""#), "the retime picker's label")
+    }
+
     /// The words under a farm by main stat: the estimate is said to be one and never says 完成; the unread are said not
     /// to count; a target already met says it is about to stop.
     func testEchoFarmCountNote() {
