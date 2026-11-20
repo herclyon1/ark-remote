@@ -51,6 +51,11 @@ fi
 t1=$(date +%s)
 # --json: stdout is the JSON alone; the exit status is the verdict (0 found, 1 scan incomplete, 2 none in the whole
 # range, 3 open but not paired, 4 Tailscale) and only 0 has a serial
+if [ ! -f "$REDMI" ]; then
+    # python3 on a missing file exits 2 too, which would read as 「整段扫完确无」
+    echo "找不到 $REDMI（REDMI_ADB_PY 可以指到别处）：没找红米，没装" >&2
+    exit 1
+fi
 probe_rc=0
 probe=$(python3 "$REDMI" probe --json) || probe_rc=$?
 DEV=$(printf '%s' "$probe" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null || true)
