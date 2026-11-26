@@ -1,5 +1,5 @@
 {
-  "originHash" : "40cfa9cf9379f83fc7a8a4645b9728610c617f7e9ff11cd868929cf986ef76b9",
+  "originHash" : "b8287741d9132ddab7f4a0d5916310a95146d2a59be63ee618f48541ece3fd1b",
   "pins" : [
     {
       "identity" : "skip",
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/skiptools/skip-model.git",
       "state" : {
-        "revision" : "3de7c8315f35035a905225b9057d4272772aa0ef",
-        "version" : "1.8.0"
+        "revision" : "bd8a83dfe098eff4626b974dd3f706d017e08d79",
+        "version" : "1.8.1"
       }
     },
     {

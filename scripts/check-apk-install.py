@@ -1,4 +1,4 @@
-#!/usr/bin/env python3.14
+#!/opt/homebrew/bin/python3
 """check-apk-install.py <apk> [--serial emulator-5554] - the release APK stays small and quick to install.
 
 Regression 0108 #13. The owner, 10-02 17:1x, on installing an update: 「反正在我小米手机上是特别慢的。」 (the phone's

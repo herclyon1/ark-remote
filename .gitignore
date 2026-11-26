@@ -1,5 +1,8 @@
 .build/
 .swiftpm/
+.claude/
+**/__pycache__/
+*.pyc
 *.xcuserstate
 xcuserdata/
 Android/.gradle/
@@ -9,3 +12,7 @@ Android/app/keystore.properties
 Android/keystore.properties
 *.jks
 *.keystore
+# local device / private config (never commit to public repo)
+local.properties
+Android/local.properties
+Darwin/LocalSecrets.xcconfig

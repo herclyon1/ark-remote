@@ -18,6 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ADB=${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}
 REDMI=${REDMI_ADB_PY:-$HOME/Money/手机迁移/dsh_web/redmi_adb.py}
+PY=${PYTHON3:-/opt/homebrew/bin/python3}
 export REDMI_ADB="$ADB"         # redmi_adb.py talks to the Redmi through the same adb as this script
 # an ALLOW_DROP of only spaces is no reason: trimmed, it is empty and the lineage refusal stands
 DROP=$(printf '%s' "${ALLOW_DROP:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -64,16 +65,16 @@ if [ ! -f "$REDMI" ]; then
     exit 1
 fi
 probe_rc=0
-probe=$(python3 "$REDMI" probe --json) || probe_rc=$?
-DEV=$(printf '%s' "$probe" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null) || DEV=""
+probe=$("$PY" "$REDMI" probe --json) || probe_rc=$?
+DEV=$(printf '%s' "$probe" | "$PY" -c 'import json, sys; print(json.load(sys.stdin).get("serial") or "")' 2>/dev/null) || DEV=""
 if [ "$probe_rc" -ne 0 ] || [ -z "$DEV" ]; then
-    printf '%s' "$probe" | python3 -c 'import json, sys; print("\n".join("  " + l for l in json.load(sys.stdin)["log"]))' >&2 2>/dev/null || true
+    printf '%s' "$probe" | "$PY" -c 'import json, sys; print("\n".join("  " + l for l in json.load(sys.stdin)["log"]))' >&2 2>/dev/null || true
     echo "redmi_adb.py probe 退出码 $probe_rc：没找到红米，没装（2=整段扫完确无，3=没配对，4=Tailscale，1=没扫完）" >&2
     [ "$probe_rc" -ne 0 ] || probe_rc=1
     exit "$probe_rc"
 fi
 lin_rc=0
-python3 "$REDMI" check-lineage "$APK" --pkg $PKG --repo "$REPO" || lin_rc=$?
+"$PY" "$REDMI" check-lineage "$APK" --pkg $PKG --repo "$REPO" || lin_rc=$?
 if [ "$lin_rc" -ne 0 ]; then
     if [ "$lin_rc" -eq 5 ] && [ -n "$DROP" ]; then
         echo "ALLOW_DROP：$DROP，照装"
@@ -112,7 +113,7 @@ fi
 bytes=$(stat -f%z "$KEEP/send")
 sent=$([ $what = patch ] && echo "补丁 $((bytes / 1024)) KB" || echo "整包 $((bytes / 1048576)) MB")
 # the Redmi downloads it from the Mac in 16 ranges at once: one connection over Tailscale gets ~90 KB/s, 16 ~640 KB/s
-python3 fast-serve.py "$KEEP" "$MAC" "$PORT" >/dev/null 2>&1 &
+"$PY" fast-serve.py "$KEEP" "$MAC" "$PORT" >/dev/null 2>&1 &
 srv=$!
 trap 'kill $srv 2>/dev/null' EXIT
 "$ADB" -s "$DEV" push fast-fetch.sh /data/local/tmp/ark-fetch.sh >/dev/null
