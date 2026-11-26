@@ -53,8 +53,7 @@ let bosses: [(index: Int, name: String)] = [
     (4, "无铭探索者"),
 ]
 
-/// 凝素领域 index, all 15 of relay/ark_relay/wuwa_forgery.py FORGERY (27-43): 1–5 梦州, 6–10 拉海洛, 11–15 黎那汐塔. Only
-/// 1–5 were listed, so a machine set to 6–15 showed a blank choice and the change list a bare number (审查 B12).
+/// 凝素领域 index, all 20 of relay/ark_relay/core/wuwa_tables.py FORGERY: 1–5 梦州, 6–10 拉海洛, 11–15 黎那汐塔, 16–20 今州.
 let forge: [Choice] = [
     Choice(label: "1 · 迅刀（陨翼云渊）", value: .int(1)),
     Choice(label: "2 · 音感仪（静灭云渊）", value: .int(2)),
@@ -71,6 +70,11 @@ let forge: [Choice] = [
     Choice(label: "13 · 长刃（赞颂庭园）", value: .int(13)),
     Choice(label: "14 · 臂铠（祝祭海渊）", value: .int(14)),
     Choice(label: "15 · 佩枪（告解海渊）", value: .int(15)),
+    Choice(label: "16 · 迅刀（熔毁废都）", value: .int(16)),
+    Choice(label: "17 · 音感仪（旋雾之森）", value: .int(17)),
+    Choice(label: "18 · 长刃（侵蚀废都）", value: .int(18)),
+    Choice(label: "19 · 臂铠（流月之森）", value: .int(19)),
+    Choice(label: "20 · 佩枪（欲燃之森）", value: .int(20)),
 ]
 
 /// Fixed option lists by path; the pending list names the change, so 无音区 gives the set names here.

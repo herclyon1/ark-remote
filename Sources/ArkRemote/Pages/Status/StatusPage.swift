@@ -622,7 +622,12 @@ struct StatusPage: View {
                     .menuValueGrey()
                     // Health's Add Data row, as the month card's: the name on the left, the number field taking the rest
                     HStack(spacing: 12) {
+                        #if os(Android)
                         rowTitle("要几个", "这一趟捡满这么多才停")
+                        #else
+                        rowTitle("要几个", "这一趟捡满这么多才停")
+                            .layoutPriority(1)
+                        #endif
                         echoCountField
                     }
                 }
@@ -663,12 +668,12 @@ struct StatusPage: View {
 
     /// 要几个: digits, right-aligned, the number pad (MonthCardRows.dayField's kind); the prompt gives the range.
     @ViewBuilder private var echoCountField: some View {
-        // a fixed width for three digits: in skip-ui's Android row the field would otherwise take half the row and push
-        // the two-line title beside it onto more lines
+        // Adaptive layout without a hard-coded width: rowTitle takes priority on the left, the trailing-aligned field
+        // fills the remaining space cleanly on both iOS and Android.
         let field = TextField("要几个", text: $echoCountText, prompt: Text("1–\(statusEchoMaxCount)"))
             .multilineTextAlignment(.trailing)
             .autocorrectionDisabled()
-            .frame(width: 96)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         #if os(macOS)
         field
         #else

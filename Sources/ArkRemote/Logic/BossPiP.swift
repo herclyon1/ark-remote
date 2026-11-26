@@ -27,6 +27,14 @@ import os
     public private(set) var isRunning = false
     public private(set) var isShown = false
 
+    /// Starts PiP on a cold launch once the key window is ready.
+    public func startAfterLaunch() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            self.start()
+        }
+    }
+
     /// Called whenever the App comes to the front: Picture in Picture can only be started from there. Does nothing when
     /// the window is already open.
     public func start() {

@@ -39,8 +39,8 @@ enum WuwaSchema {
         "茜染怀想之花": "echo-set-11",
     ]
 
-    /// 凝素领域: all 15 of relay wuwa_forgery.py FORGERY (27-43), three regions in the order 迅刀 / 音感仪 / 长刃 / 臂铠 / 佩枪
-    /// (schema.js:75 had the 梦州 five only; a machine set to 6–15 showed no choice, 审查 B12).
+    /// 凝素领域: all 20 of relay wuwa_tables.py FORGERY (1–5 梦州, 6–10 拉海洛, 11–15 黎那汐塔, 16–20 今州),
+    /// four regions in the order 迅刀 / 音感仪 / 长刃 / 臂铠 / 佩枪.
     static let forge: [EWChoice] = [
         EWChoice("1 · 迅刀（陨翼云渊）", "1"),
         EWChoice("2 · 音感仪（静灭云渊）", "2"),
@@ -57,6 +57,11 @@ enum WuwaSchema {
         EWChoice("13 · 长刃（赞颂庭园）", "13"),
         EWChoice("14 · 臂铠（祝祭海渊）", "14"),
         EWChoice("15 · 佩枪（告解海渊）", "15"),
+        EWChoice("16 · 迅刀（熔毁废都）", "16"),
+        EWChoice("17 · 音感仪（旋雾之森）", "17"),
+        EWChoice("18 · 长刃（侵蚀废都）", "18"),
+        EWChoice("19 · 臂铠（流月之森）", "19"),
+        EWChoice("20 · 佩枪（欲燃之森）", "20"),
     ]
 
     /// Each hint says what the row does, shortened in place (design rule 8; BOARD/App-待他定项-从记录定-1014.md W4): no

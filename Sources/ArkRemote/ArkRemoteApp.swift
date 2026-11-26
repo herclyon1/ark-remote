@@ -53,8 +53,7 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         Task { await ClickerNotice.ask(); await BossNotice.post() }
         // the 老板键 window (BossPiP) on a cold start too, once the window is up
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
-            BossPiP.shared.start()
+            BossPiP.shared.startAfterLaunch()
         }
         #endif
     }
