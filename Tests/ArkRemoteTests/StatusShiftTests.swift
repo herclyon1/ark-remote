@@ -261,12 +261,40 @@ import XCTest
 
     /// 要几个 is a number pad field: iOS gives it no return key, so the page needs the Done bar (as the 终末地 and 月卡
     /// pages with number fields); and with 按主词条收工 the time pickers say 最晚 to VoiceOver too, as their rows do.
+    /// Both iOS (.layoutPriority(1)) and Android (.layoutImplementationVersion(0) with a non-expanding title) must
+    /// protect the two-line title from being squeezed by the field without a hard-coded width.
     func testEchoCountFieldCanBePutAwayAndPickersSayLatest() throws {
-        let code = try RepoFiles.lines("Sources/ArkRemote/Pages/Status/StatusPage.swift").joined(separator: "\n")
+        let lines = try RepoFiles.lines("Sources/ArkRemote/Pages/Status/StatusPage.swift")
+        let code = lines.joined(separator: "\n")
         XCTAssertTrue(code.contains("field.keyboardType(.numberPad)") && code.contains(".keyboardDone()"),
                       "a number pad field without the Done bar")
         XCTAssertTrue(code.contains(#"DatePicker(echoByStat ? "最晚刷到几点" : "刷到几点""#), "the start picker's label")
         XCTAssertTrue(code.contains(#"DatePicker(ef.byStat ? "改成最晚刷到几点" : "改成刷到几点""#), "the retime picker's label")
+        let fieldBody = try XCTUnwrap(RepoFiles.body(after: "@ViewBuilder private var echoCountField: some View", in: lines))
+            .map(RepoFiles.code).joined(separator: "\n")
+        XCTAssertFalse(fieldBody.contains(".frame("), "echoCountField must not use a fixed or redundant maxWidth frame")
+        let sectionBody = try XCTUnwrap(RepoFiles.body(after: "if echoByStat {", in: lines))
+            .map(RepoFiles.code).joined(separator: "\n")
+        XCTAssertTrue(sectionBody.contains(".layoutPriority(1)"), "iOS 要几个 row title must keep layoutPriority(1)")
+        XCTAssertTrue(sectionBody.contains(".layoutImplementationVersion(0)"),
+                      "Android 要几个 row must use layoutImplementationVersion(0) Compose Row so title is not split 50/50")
+        XCTAssertFalse(sectionBody.contains(#"rowTitle("要几个""#),
+                       "要几个 row title must not use maxWidth .infinity rowTitle beside an expanding TextField")
+    }
+
+    /// BossPiP owns UIKit/AVKit view controllers and belongs under Pages/Phone/ (never hidden in Logic/ to dodge
+    /// ark-native-lint.py), driven by real UIKit notifications, AVPictureInPictureController KVO, and NWPathMonitor
+    /// with zero Task.sleep / asyncAfter / Timer delays.
+    func testBossPiPLivesInUILayerAndUsesEventDrivenLifecycle() throws {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: RepoFiles.url("Sources/ArkRemote/Logic/BossPiP.swift").path),
+                       "BossPiP.swift must not live in Logic/")
+        let code = try RepoFiles.lines("Sources/ArkRemote/Pages/Phone/BossPiP.swift").map(RepoFiles.code).joined(separator: "\n")
+        XCTAssertFalse(code.contains("Task.sleep("), "BossPiP must not use Task.sleep")
+        XCTAssertFalse(code.contains("asyncAfter("), "BossPiP must not use asyncAfter")
+        XCTAssertTrue(code.contains(#"\.isPictureInPicturePossible"#), "BossPiP must observe isPictureInPicturePossible via KVO")
+        XCTAssertTrue(code.contains("UIWindow.didBecomeKeyNotification") && code.contains("UIScene.didActivateNotification"),
+                      "BossPiP must react to UIKit window/scene readiness notifications")
+        XCTAssertTrue(code.contains("NWPathMonitor"), "BossPiP must recover UDP listener via NWPathMonitor")
     }
 
     /// The words under a farm by main stat: the estimate is said to be one and never says 完成; the unread are said not

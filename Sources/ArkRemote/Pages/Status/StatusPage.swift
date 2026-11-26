@@ -620,16 +620,24 @@ struct StatusPage: View {
                     }
                     .pickerStyle(.menu)
                     .menuValueGrey()
-                    // Health's Add Data row, as the month card's: the name on the left, the number field taking the rest
+                    // Health's Add Data row, as the month card's: the title takes its natural width on the left and the
+                    // number field takes the rest on the right. Not `rowTitle` with maxWidth .infinity: on iOS that
+                    // combined with .layoutPriority(1) would starve the field, and on Android skip-ui's HStackRow (v2)
+                    // splits two flexible children 50/50 and squeezes the two-line title; layoutImplementationVersion(0)
+                    // uses Compose Row where the unweighted title is measured first and TextField's fillWidth gets weight(1).
                     HStack(spacing: 12) {
-                        #if os(Android)
-                        rowTitle("要几个", "这一趟捡满这么多才停")
-                        #else
-                        rowTitle("要几个", "这一趟捡满这么多才停")
-                            .layoutPriority(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("要几个")
+                            Text("这一趟捡满这么多才停").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        #if !os(Android)
+                        .layoutPriority(1)
                         #endif
                         echoCountField
                     }
+                    #if os(Android)
+                    .layoutImplementationVersion(0)
+                    #endif
                 }
                 // view.js:174-176 echoFarmBlock: title + explanation left, the time right of them; picked, not typed. The
                 // hint is the one fact the name does not give, in one short clause (HIG Lists and tables: "Keep item text
@@ -668,12 +676,12 @@ struct StatusPage: View {
 
     /// 要几个: digits, right-aligned, the number pad (MonthCardRows.dayField's kind); the prompt gives the range.
     @ViewBuilder private var echoCountField: some View {
-        // Adaptive layout without a hard-coded width: rowTitle takes priority on the left, the trailing-aligned field
-        // fills the remaining space cleanly on both iOS and Android.
+        // No fixed width (HIG Layout) and no maxWidth .infinity wrapper: SwiftUI TextField fills the remaining space
+        // beside the .layoutPriority(1) title, and skip-ui's Android TextField (TextField.swift fillWidth) gets
+        // weight(1) inside the layoutImplementationVersion(0) Compose Row after the unweighted title is measured.
         let field = TextField("要几个", text: $echoCountText, prompt: Text("1–\(statusEchoMaxCount)"))
             .multilineTextAlignment(.trailing)
             .autocorrectionDisabled()
-            .frame(maxWidth: .infinity, alignment: .trailing)
         #if os(macOS)
         field
         #else
