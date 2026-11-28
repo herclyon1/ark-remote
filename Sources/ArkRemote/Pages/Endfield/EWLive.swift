@@ -38,7 +38,7 @@ extension EWValue {
         switch self {
         case .null: return .null
         case .bool(let b): return .bool(b)
-        case .number(let n): return n == n.rounded() && abs(n) < 1e15 ? .int(Int(n)) : .double(n)
+        case .number(let n): return n.isFinite && n == n.rounded() && abs(n) < 1e15 ? .int(Int(n)) : .double(n)
         case .text(let s): return .string(s)
         case .list(let a): return .array(a.map { .string($0) })
         case .boxes(let d): return .object(d.mapValues { .string($0) })

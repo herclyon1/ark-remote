@@ -384,12 +384,12 @@ struct EWRowView: View {
     /// "" is the 「未设」 placeholder: it is shown, never written (view.js:499 `hidden disabled`).
     private func setChoice(_ v: String) {
         if v.isEmpty { return }
-        if case .number = value, let n = Double(v) { set(.number(n)) } else { set(.text(v)) }
+        if case .number = value, let n = Double(v), n.isFinite { set(.number(n)) } else { set(.text(v)) }
     }
 
     /// view.js:1097: an emptied number field is null; text the machine keeps as text stays text (EWSave.masterEdit).
     private func setNumber(_ t: String) {
-        if t.isEmpty { set(.null) } else { set(Double(t).map { .number($0) } ?? .text(t)) }
+        if t.isEmpty { set(.null) } else if let n = Double(t), n.isFinite { set(.number(n)) } else { set(.text(t)) }
     }
 
     /// The header row's count = the machine's inputs for this path; the page passes it through choices.

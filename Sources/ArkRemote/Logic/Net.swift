@@ -43,16 +43,49 @@ var ntfyBase: String { loopbackOverride("ark-ntfy-base") ?? ntfyDefaultBase }
 let cosBase = "https://ark-evidence-1315873325.cos.ap-shanghai.myqcloud.com"
 
 /// UserDefaults key to override the anonymous write-only COS bucket URL for `cmd/*` durable commands (unit / replay tests).
-/// When unset or empty, `cmdCosBase` falls back to `DiagUpload.bucket` (`ark-diag-bucket` → `ark-diag-1315873325`).
+/// Accepts only loopback (`127.0.0.1`, `localhost`, `10.0.2.2`) or official Tencent COS HTTPS endpoints
+/// (`<bucket>.cos.<region>.myqcloud.com`); unset or invalid values fall back to `DiagUpload.bucket` / `DiagUpload.defaultBucket`.
 let cmdBucketOverrideKey = "ark-cmd-bucket"
+
+/// Validates a COS bucket override URL so arbitrary third-party hosts can never be injected via UserDefaults.
+/// Allows loopback test servers over http/https (`127.0.0.1`, `localhost`, `10.0.2.2`) or HTTPS Tencent COS endpoints
+/// matching `<bucket>.cos.<region>.myqcloud.com` (no embedded userinfo, path, query, fragment, or custom port).
+func validatedCosBucketURL(_ raw: String?) -> String? {
+    var v = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    while v.hasSuffix("/") { v.removeLast() }
+    guard !v.isEmpty,
+          let c = URLComponents(string: v),
+          let scheme = c.scheme?.lowercased(),
+          let host = c.host?.lowercased(),
+          !host.isEmpty,
+          c.user == nil, c.password == nil,
+          c.query == nil, c.fragment == nil,
+          c.path.isEmpty else { return nil }
+    if ["127.0.0.1", "localhost", "10.0.2.2"].contains(host) {
+        return (scheme == "http" || scheme == "https") ? v : nil
+    }
+    guard scheme == "https", c.port == nil else { return nil }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard labels.count == 5,
+          !labels[0].isEmpty,
+          labels[1] == "cos",
+          !labels[2].isEmpty,
+          labels[3] == "myqcloud",
+          labels[4] == "com" else { return nil }
+    let allowedLabel = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+    guard labels[0].unicodeScalars.allSatisfy({ allowedLabel.contains($0) }),
+          labels[2].unicodeScalars.allSatisfy({ allowedLabel.contains($0) }),
+          !labels[0].hasPrefix("-"), !labels[0].hasSuffix("-"),
+          !labels[2].hasPrefix("-"), !labels[2].hasSuffix("-") else { return nil }
+    return v
+}
 
 /// The Tencent COS bucket URL (without trailing slash) for anonymous write-only `cmd/*` command persistence
 /// (`ark-diag-1315873325`, ap-shanghai, zero keys, `x-cos-forbid-overwrite: true`).
 var cmdCosBase: String {
-    var v = (UserDefaults.standard.string(forKey: cmdBucketOverrideKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if v.isEmpty { return DiagUpload.bucket }
-    while v.hasSuffix("/") { v.removeLast() }
-    return v
+    if let v = validatedCosBucketURL(UserDefaults.standard.string(forKey: cmdBucketOverrideKey)) { return v }
+    if let v = validatedCosBucketURL(DiagUpload.bucket) { return v }
+    return DiagUpload.defaultBucket
 }
 
 /// net.js `now()`: whole seconds since the epoch.
@@ -103,6 +136,29 @@ enum JSONValue: Codable, Sendable, Equatable {
     static func parse(_ text: String) throws -> JSONValue {
         try parse(Data(text.utf8))
     }
+    /// Returns true if any `Double` anywhere in this JSON tree is non-finite (`NaN`, `+inf`, `-inf`).
+    var hasNonFiniteNumber: Bool {
+        switch self {
+        case .double(let d): return !d.isFinite
+        case .array(let a): return a.contains(where: { $0.hasNonFiniteNumber })
+        case .object(let o): return o.values.contains(where: { $0.hasNonFiniteNumber })
+        default: return false
+        }
+    }
+
+    /// Strict JSON encoding for outgoing wire commands: rejects non-finite numbers (`NaN` / `±Inf`) with a
+    /// plain-Chinese `AppError` BEFORE sending instead of silently falling back to literal `"null"`.
+    func encodedStrictly() throws -> Data {
+        if hasNonFiniteNumber {
+            throw AppError("数值不对（含无效数字或无穷大），没发出去")
+        }
+        do {
+            return try JSONEncoder().encode(self)
+        } catch {
+            throw AppError("指令内容编不成有效数据，没发出去")
+        }
+    }
+
     func encoded() -> Data {
         (try? JSONEncoder().encode(self)) ?? Data("null".utf8)
     }
@@ -292,28 +348,50 @@ struct PinScan: Sendable, Equatable {
     var matched = 0
 }
 
-/// Delivery receipt of one dual-channel command send (`ntfy` instant + COS `cmd/*` durable write).
+/// Delivery receipt of one command send (`ntfy` instant + COS `cmd/*` durable backup for non-live-only actions).
 struct SendReceipt: Sendable, Equatable {
     /// Client-generated unique command id (`<ts_ms>-<uuid8>`), stamped into envelope `"cmd_id"`.
     let cmdId: String
     /// Unix epoch seconds stamped into envelope `"ts"` and COS object key `cmd/<ts>-<cmd_id>.json`.
     let ts: Int
-    /// COS object key (`cmd/<ts>-<cmd_id>.json`).
+    /// COS object key (`cmd/<ts>-<cmd_id>.json`), or empty string for live-only actions that skip COS.
     let cosKey: String
     /// Whether the ntfy instant POST succeeded (2xx).
     let ntfyOK: Bool
-    /// Whether the COS durable PUT succeeded (2xx or 409 FileAlreadyExists).
+    /// Whether the COS durable PUT succeeded (2xx or COS overwrite-conflict 409).
     let cosOK: Bool
+    /// Whether the COS backup PUT was still running detached in background when `send(_:)` returned after ntfy 200 OK.
+    let cosPending: Bool
     /// Error summary when ntfy failed, else nil.
     let ntfyError: String?
     /// Error summary when COS failed, else nil.
     let cosError: String?
 
-    /// Delivery channel summary: `"ntfy+cos"`, `"ntfy-only"`, `"cos-only"`, or `"none"`.
+    init(
+        cmdId: String,
+        ts: Int,
+        cosKey: String,
+        ntfyOK: Bool,
+        cosOK: Bool,
+        cosPending: Bool = false,
+        ntfyError: String?,
+        cosError: String?
+    ) {
+        self.cmdId = cmdId
+        self.ts = ts
+        self.cosKey = cosKey
+        self.ntfyOK = ntfyOK
+        self.cosOK = cosOK
+        self.cosPending = cosPending
+        self.ntfyError = ntfyError
+        self.cosError = cosError
+    }
+
+    /// Delivery channel summary: `"ntfy+cos"`, `"ntfy+cos-pending"`, `"ntfy-only"`, `"cos-only"`, or `"none"`.
     var channel: String {
         switch (ntfyOK, cosOK) {
         case (true, true): return "ntfy+cos"
-        case (true, false): return "ntfy-only"
+        case (true, false): return cosPending ? "ntfy+cos-pending" : "ntfy-only"
         case (false, true): return "cos-only"
         case (false, false): return "none"
         }
@@ -323,6 +401,27 @@ struct SendReceipt: Sendable, Equatable {
     func statusText(_ base: String) -> String {
         if !ntfyOK && cosOK { return "\(base)（经云端补收）" }
         return base
+    }
+}
+
+/// Thread-safe completion latch letting `Relay.send(_:)` check whether the concurrent COS backup already finished
+/// without blocking once `ntfy` succeeds.
+private final class CosResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var error: Error?
+
+    func complete(with err: Error?) {
+        lock.lock()
+        finished = true
+        error = err
+        lock.unlock()
+    }
+
+    func snapshot() -> (finished: Bool, error: Error?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (finished, error)
     }
 }
 
@@ -442,8 +541,26 @@ struct SendReceipt: Sendable, Equatable {
     /// Timeout (seconds) for each leg of `send(_:)` (ntfy POST and COS PUT).
     static let cmdSendTimeout: TimeInterval = 10
 
+    /// Actions that are strictly live-only (never replayed from COS backlog on boot or delayed sweep).
+    /// Must go over ntfy directly and surface real ntfy quota/network errors instead of pretending COS succeeded.
+    nonisolated static let liveOnlyActions: Set<String> = ["refresh", "watch", "estop"]
+
+    /// Returns true if `body` is a live-only action (`refresh`, `watch`, `estop`).
+    nonisolated static func isLiveOnly(_ body: JSONValue) -> Bool {
+        guard let action = body["action"]?.string else { return false }
+        return liveOnlyActions.contains(action)
+    }
+
     /// The latest delivery receipt from `send(_:)` (for diagnostics / inspection).
     @ObservationIgnored var lastSendReceipt: SendReceipt?
+
+    /// Test-only synchronization flag: when true, `send(_:)` awaits the concurrent COS PUT leg even after ntfy
+    /// returns 200 OK so dual-write unit tests observe deterministic final receipts without timing sleeps.
+    /// Production default is `false` so UI buttons return immediately on ntfy success while COS finishes detached.
+    @ObservationIgnored var awaitCosForTests = false
+
+    /// Test-only handle to await the most recent detached COS backup task after a fast return.
+    @ObservationIgnored var lastCosBackupTask: Task<Void, Never>?
 
     /// The HTTP transport `send(_:)` uses for both ntfy POST and COS PUT; tests replace it so no request leaves the Mac.
     @ObservationIgnored var sendTransport: @Sendable (String, String, [String: String], Data) async throws -> (Data, Int) = { url, method, headers, body in
@@ -483,6 +600,31 @@ struct SendReceipt: Sendable, Equatable {
         ])
     }
 
+    /// Returns true only when an HTTP 409 response body indicates an idempotent overwrite rejection triggered by
+    /// `x-cos-forbid-overwrite: true` (Tencent COS XML `<Code>FileAlreadyExists</Code>`, S3-compatible
+    /// `ObjectAlreadyExists` / `KeyAlreadyExists` / `ForbidOverwrite`, or empty 409 body). Unrelated 409 errors
+    /// such as `PathConflict` or `OperationAborted` return false so they are not falsely counted as landed.
+    nonisolated static func isCosDuplicateConflict(_ data: Data) -> Bool {
+        let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        let knownCodes: Set<String> = [
+            "FileAlreadyExists",
+            "ObjectAlreadyExists",
+            "KeyAlreadyExists",
+            "ForbidOverwrite",
+        ]
+        if let start = trimmed.range(of: "<Code>"),
+           let end = trimmed.range(of: "</Code>", range: start.upperBound..<trimmed.endIndex) {
+            let code = trimmed[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            return knownCodes.contains(code)
+        }
+        if let json = try? JSONValue.parse(data),
+           let code = json["code"]?.string ?? json["Code"]?.string {
+            return knownCodes.contains(code)
+        }
+        return false
+    }
+
     private nonisolated static func postNtfy(
         url: String,
         payload: Data,
@@ -510,9 +652,8 @@ struct SendReceipt: Sendable, Equatable {
             "x-cos-forbid-overwrite": "true",
         ]
         do {
-            let (_, status) = try await transport(url, "PUT", headers, payload)
-            // 409 FileAlreadyExists with x-cos-forbid-overwrite means an earlier write of this exact key already landed.
-            if (200..<300).contains(status) || status == 409 { return nil }
+            let (data, status) = try await transport(url, "PUT", headers, payload)
+            if (200..<300).contains(status) || (status == 409 && isCosDuplicateConflict(data)) { return nil }
             return AppError("HTTP \(status)")
         } catch {
             return error
@@ -526,33 +667,146 @@ struct SendReceipt: Sendable, Equatable {
     }
 
     /// Dual-channel command send (BLOCKER-02):
-    /// 1) Instant wakeup: POST the envelope to `ntfy` (preserves sub-second delivery, zero polling);
-    /// 2) Offline durability: in parallel, anonymously PUT the exact same JSON envelope to `ark-diag-1315873325`
-    ///    (`cmd/<ts>-<cmd_id>.json`, `x-cos-forbid-overwrite: true`, zero keys, no 24h MAX_AGE drop).
-    /// Succeeds whenever either channel lands (online instant + 7-day offline persistence + ntfy 42908 fallback);
-    /// throws only if both channels fail.
+    /// - Validates finite numbers and strict JSON encoding BEFORE sending (never emits literal `"null"`).
+    /// - Live-only actions (`refresh`, `watch`, `estop`) go over `ntfy` directly without COS fallback so quota/network
+    ///   failures surface immediately instead of reporting fake COS success.
+    /// - Durable commands run `ntfy` POST + COS `cmd/*` PUT concurrently: as soon as `ntfy` succeeds (200 OK), `send`
+    ///   returns immediately without blocking on a slow COS upload (COS finishes detached in background with its own
+    ///   timeout); if `ntfy` fails (e.g. 42908 or offline), `send` awaits COS and returns `"cos-only"` or throws if both fail.
     @discardableResult
     func send(_ body: JSONValue) async throws -> SendReceipt {
         guard let cfg = config else { throw AppError("还没设置信箱") }
-        #if !os(Android) && canImport(UIKit)
-        let grace = BackgroundGrace("cmd-send")
-        defer { grace.end() }
-        #endif
         let ms = serverNowMs()
         let ts = safeInt(ms / 1000) ?? nowSec()
         let cmdId = Self.makeCmdId(nowMs: ms)
         let msg = Self.commandEnvelope(pin: cfg.pin, ts: ts, cmdId: cmdId, body: body)
-        let payload = msg.encoded()
+        let payload = try msg.encodedStrictly()
+
+        #if !os(Android) && canImport(UIKit)
+        let grace = BackgroundGrace("cmd-send")
+        defer { grace.end() }
+        #endif
         let ntfyURL = "\(ntfyBase)/\(cfg.topic)"
+        let transport = sendTransport
+        let action = body["action"]?.string
+
+        // Live-only actions (refresh / watch / estop) are never executed from COS backlog; do not write to COS or mask ntfy errors.
+        if Self.isLiveOnly(body) {
+            let ntfyErr = await Self.postNtfy(url: ntfyURL, payload: payload, transport: transport)
+            let ntfyReason = ntfyErr.map(errorMessage)
+            let receipt = SendReceipt(
+                cmdId: cmdId,
+                ts: ts,
+                cosKey: "",
+                ntfyOK: ntfyErr == nil,
+                cosOK: false,
+                cosPending: false,
+                ntfyError: ntfyReason,
+                cosError: nil
+            )
+            lastSendReceipt = receipt
+
+            var diagFields: [String: String] = [
+                "cmd_id": cmdId,
+                "channel": receipt.channel,
+                "ntfy": receipt.ntfyOK ? "ok" : "fail",
+                "cos": "skipped",
+                "live_only": "1",
+            ]
+            if let action, !action.isEmpty { diagFields["action"] = action }
+            if let ntfyReason { diagFields["ntfy_error"] = ntfyReason }
+            DiagLog.shared.record("cmd_send", diagFields)
+
+            if let ntfyErr {
+                logger.info("cmd send (live-only \(action ?? "")) failed on ntfy (\(ntfyReason ?? ""))")
+                throw ntfyErr
+            }
+            return receipt
+        }
+
         let cosKey = Self.cmdKey(ts: ts, cmdId: cmdId)
         let cosURL = "\(cmdCosBase)/\(cosKey)"
-        let transport = sendTransport
+        let cosBox = CosResultBox()
 
-        async let ntfyTask = Self.postNtfy(url: ntfyURL, payload: payload, transport: transport)
-        async let cosTask = Self.putCosCmd(url: cosURL, payload: payload, transport: transport)
-        let (ntfyErr, cosErr) = await (ntfyTask, cosTask)
+        let cosTask = Task.detached(priority: .utility) { () -> Error? in
+            let err = await Self.putCosCmd(url: cosURL, payload: payload, transport: transport)
+            cosBox.complete(with: err)
+            return err
+        }
 
+        let ntfyErr = await Self.postNtfy(url: ntfyURL, payload: payload, transport: transport)
+        if let ntfyErr, Live.isCancel(ntfyErr) {
+            cosTask.cancel()
+            throw ntfyErr
+        }
         let ntfyReason = ntfyErr.map(errorMessage)
+
+        // Fast return when ntfy already succeeded: do not freeze the caller up to cmdSendTimeout waiting for slow COS.
+        if ntfyErr == nil && !awaitCosForTests {
+            let snap = cosBox.snapshot()
+            if !snap.finished {
+                let receipt = SendReceipt(
+                    cmdId: cmdId,
+                    ts: ts,
+                    cosKey: cosKey,
+                    ntfyOK: true,
+                    cosOK: false,
+                    cosPending: true,
+                    ntfyError: nil,
+                    cosError: nil
+                )
+                lastSendReceipt = receipt
+
+                var diagFields: [String: String] = [
+                    "cmd_id": cmdId,
+                    "cos_key": cosKey,
+                    "channel": receipt.channel,
+                    "ntfy": "ok",
+                    "cos": "pending",
+                ]
+                if let action, !action.isEmpty { diagFields["action"] = action }
+                DiagLog.shared.record("cmd_send", diagFields)
+
+                #if !os(Android) && canImport(UIKit)
+                let cosGrace = BackgroundGrace("cmd-cos-backup")
+                #endif
+                lastCosBackupTask = Task.detached(priority: .utility) { [weak self] in
+                    let cosErr = await cosTask.value
+                    let cosReason = cosErr.map(errorMessage)
+                    if let cosReason {
+                        logger.info("cmd send: ntfy ok, COS background backup failed (\(cosReason)) for \(cosKey)")
+                    }
+                    var bgDiag: [String: String] = [
+                        "cmd_id": cmdId,
+                        "cos_key": cosKey,
+                        "cos": cosErr == nil ? "ok" : "fail",
+                    ]
+                    if let action, !action.isEmpty { bgDiag["action"] = action }
+                    if let cosReason { bgDiag["cos_error"] = cosReason }
+                    await MainActor.run {
+                        DiagLog.shared.record("cmd_cos_bg", bgDiag)
+                        if let self, self.lastSendReceipt?.cmdId == cmdId {
+                            self.lastSendReceipt = SendReceipt(
+                                cmdId: cmdId,
+                                ts: ts,
+                                cosKey: cosKey,
+                                ntfyOK: true,
+                                cosOK: cosErr == nil,
+                                cosPending: false,
+                                ntfyError: nil,
+                                cosError: cosReason
+                            )
+                        }
+                        #if !os(Android) && canImport(UIKit)
+                        cosGrace.end()
+                        #endif
+                    }
+                }
+                return receipt
+            }
+        }
+
+        let cosErr = await cosTask.value
         let cosReason = cosErr.map(errorMessage)
         let receipt = SendReceipt(
             cmdId: cmdId,
@@ -560,6 +814,7 @@ struct SendReceipt: Sendable, Equatable {
             cosKey: cosKey,
             ntfyOK: ntfyErr == nil,
             cosOK: cosErr == nil,
+            cosPending: false,
             ntfyError: ntfyReason,
             cosError: cosReason
         )
@@ -572,7 +827,7 @@ struct SendReceipt: Sendable, Equatable {
             "ntfy": receipt.ntfyOK ? "ok" : "fail",
             "cos": receipt.cosOK ? "ok" : "fail",
         ]
-        if let action = body["action"]?.string, !action.isEmpty { diagFields["action"] = action }
+        if let action, !action.isEmpty { diagFields["action"] = action }
         if let ntfyReason { diagFields["ntfy_error"] = ntfyReason }
         if let cosReason { diagFields["cos_error"] = cosReason }
         DiagLog.shared.record("cmd_send", diagFields)

@@ -26,10 +26,11 @@ import XCTest
         }
     }
 
-    private func makeRelay(topic: String = "ark-unit-topic", pin: String = "4321") -> Relay {
+    private func makeRelay(topic: String = "ark-unit-topic", pin: String = "4321", awaitCos: Bool = true) -> Relay {
         let r = Relay()
         r.config = RelayConfig(topic: topic, pin: pin)
         r.clockSkewMs = 0
+        r.awaitCosForTests = awaitCos
         return r
     }
 
@@ -141,7 +142,7 @@ import XCTest
             return (Data("{}".utf8), 200)
         }
 
-        let receipt = try await r.send(.object(["action": .string("watch")]))
+        let receipt = try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
         XCTAssertEqual(receipt.channel, "ntfy+cos")
         XCTAssertEqual(gate.peak, 2, "ntfy POST and COS PUT must overlap concurrently")
     }
@@ -219,7 +220,7 @@ import XCTest
         XCTAssertNotNil(hit?["ntfy_error"]?.string)
     }
 
-    /// 6. COS 409 FileAlreadyExists with `x-cos-forbid-overwrite: true` counts as landed (idempotent duplicate).
+    /// 6. COS 409 FileAlreadyExists (or empty 409) with `x-cos-forbid-overwrite: true` counts as landed (idempotent duplicate).
     func testCos409CountsAsSuccess() async throws {
         let r = makeRelay()
         r.sendTransport = { _, method, _, _ in
@@ -227,7 +228,7 @@ import XCTest
             return (Data(), 409)
         }
 
-        let receipt = try await r.send(.object(["action": .string("refresh")]))
+        let receipt = try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
         XCTAssertEqual(receipt.channel, "cos-only")
         XCTAssertTrue(receipt.cosOK)
         XCTAssertFalse(receipt.ntfyOK)
@@ -241,7 +242,7 @@ import XCTest
         let calls = CallCount()
         unconfigured.sendTransport = { _, _, _, _ in calls.add(); return (Data(), 200) }
         do {
-            try await unconfigured.send(.object(["action": .string("refresh")]))
+            try await unconfigured.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
             XCTFail("expected unconfigured throw")
         } catch {
             XCTAssertEqual(errorMessage(error), "还没设置信箱")
@@ -255,7 +256,7 @@ import XCTest
             return (Data(), 500)
         }
         do {
-            try await r1.send(.object(["action": .string("refresh")]))
+            try await r1.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
             XCTFail("expected dual failure throw")
         } catch let limit as NtfyLimit {
             XCTAssertTrue(limit.daily)
@@ -269,7 +270,7 @@ import XCTest
         let r2 = makeRelay()
         r2.sendTransport = { _, _, _, _ in throw URLError(.notConnectedToInternet) }
         do {
-            try await r2.send(.object(["action": .string("refresh")]))
+            try await r2.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
             XCTFail("expected offline throw")
         } catch {
             XCTAssertTrue(Live.isNetwork(error))
@@ -282,7 +283,7 @@ import XCTest
             return (Data(), method == "POST" ? 502 : 403)
         }
         do {
-            try await r3.send(.object(["action": .string("refresh")]))
+            try await r3.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
             XCTFail("expected combined HTTP throw")
         } catch {
             let msg = errorMessage(error)
@@ -352,11 +353,325 @@ import XCTest
 
     /// 10. D213 guard: neither Net.swift nor DiagUpload.swift imports encryption or Keychain modules.
     func testD213NoEncryptionOrKeychainInCommandTransport() throws {
+        let forbiddenTokens = [
+            "import CryptoKit",
+            "import CommonCrypto",
+            "import Security",
+            "Sec" + "Item",
+            "AES" + ".GCM",
+        ]
         for path in ["Sources/ArkRemote/Logic/Net.swift", "Sources/ArkRemote/Logic/DiagUpload.swift"] {
             let code = try RepoFiles.lines(path).map(RepoFiles.code).joined(separator: "\n")
-            for forbidden in ["import CryptoKit", "import CommonCrypto", "import Security", "SecItem", "AES.GCM"] {
+            for forbidden in forbiddenTokens {
                 XCTAssertFalse(code.contains(forbidden), "\(path) violates D213 with \(forbidden)")
             }
+        }
+    }
+
+    /// 11. M4: NaN / ±Infinity anywhere in a command body is rejected BEFORE network send (never encodes literal "null").
+    func testNonFiniteDoubleRejectedBeforeSend() async {
+        let cases: [(String, JSONValue)] = [
+            ("top-level NaN", .object(["action": .string("set_master"), "value": .double(.nan)])),
+            ("top-level +Inf", .object(["action": .string("set_master"), "value": .double(.infinity)])),
+            ("top-level -Inf", .object(["action": .string("set_master"), "value": .double(-.infinity)])),
+            ("nested array NaN", .object(["action": .string("set_master"), "value": .array([.int(1), .double(.nan)])])),
+            ("nested object Inf", .object(["action": .string("set_config"), "value": .object(["k": .double(.infinity)])])),
+            ("live-only NaN", .object(["action": .string("refresh"), "extra": .double(.nan)])),
+        ]
+
+        for (label, body) in cases {
+            let r = makeRelay()
+            let calls = CallCount()
+            r.sendTransport = { _, _, _, _ in
+                calls.add()
+                return (Data("{}".utf8), 200)
+            }
+            do {
+                try await r.send(body)
+                XCTFail("\(label): expected rejection before send, but send succeeded")
+            } catch {
+                XCTAssertEqual(calls.value, 0, "\(label): must make zero network calls")
+                XCTAssertNil(r.lastSendReceipt, "\(label): must not record a fake receipt")
+                let msg = Live.why(error)
+                XCTAssertTrue(msg.contains("数值不对"), "\(label): expected plain-Chinese numeric error, got: \(msg)")
+                XCTAssertFalse(Live.isNetwork(error), "\(label): invalid value is not a network error")
+            }
+        }
+    }
+
+    /// 12. M5: When COS is slow (3 s delay) and ntfy succeeds immediately, `send(_:)` returns in < 0.5 s without freezing UI.
+    func testSlowCosDoesNotFreezeWhenNtfySucceeds() async throws {
+        let r = makeRelay(awaitCos: false)
+        let cosFinished = CallCount()
+        let releaseCos = AsyncSignal()
+
+        r.sendTransport = { _, method, _, _ in
+            if method == "POST" { return (Data("{}".utf8), 200) }
+            // Simulate a 3-second slow COS upload (can be released in defer after assertions so no task lingers).
+            await releaseCos.wait(maxNanoseconds: 3_000_000_000)
+            cosFinished.add()
+            return (Data(), 200)
+        }
+        defer { releaseCos.signal() }
+
+        let t0 = nowMs()
+        let receipt = try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
+        let elapsedMs = nowMs() - t0
+
+        XCTAssertLessThan(elapsedMs, 500, "send() froze for \(elapsedMs) ms waiting on slow COS")
+        XCTAssertTrue(receipt.ntfyOK)
+        XCTAssertFalse(receipt.cosOK)
+        XCTAssertTrue(receipt.cosPending)
+        XCTAssertEqual(receipt.channel, "ntfy+cos-pending")
+        XCTAssertEqual(receipt.statusText("已派：现在跑一趟"), "已派：现在跑一趟")
+        XCTAssertEqual(cosFinished.value, 0, "send() should have returned before slow COS completed")
+    }
+
+    /// 13. M5: Detached background COS backup still finishes cleanly after `send(_:)` returns and updates `lastSendReceipt`.
+    func testDetachedCosBackupCompletesInBackground() async throws {
+        DiagLog.shared.clear()
+        DiagLog.shared.setEnabled(true)
+
+        let r = makeRelay(awaitCos: false)
+        let rec = RequestRecorder()
+        let releaseCos = AsyncSignal()
+
+        r.sendTransport = { url, method, headers, body in
+            if method == "POST" {
+                rec.append(CapturedRequest(url: url, method: method, headers: headers, body: body))
+                return (Data("{}".utf8), 200)
+            }
+            await releaseCos.wait(maxNanoseconds: 3_000_000_000)
+            rec.append(CapturedRequest(url: url, method: method, headers: headers, body: body))
+            return (Data(), 200)
+        }
+
+        let receipt = try await r.send(.object(["action": .string("skip_shutdown"), "on": .bool(true)]))
+        XCTAssertTrue(receipt.ntfyOK)
+        XCTAssertTrue(receipt.cosPending)
+        XCTAssertEqual(rec.all.count, 1, "only ntfy should have finished before releaseCos")
+
+        releaseCos.signal()
+        await r.lastCosBackupTask?.value
+
+        XCTAssertEqual(rec.all.count, 2, "detached COS backup must complete in background")
+        XCTAssertEqual(r.lastSendReceipt?.cmdId, receipt.cmdId)
+        XCTAssertEqual(r.lastSendReceipt?.channel, "ntfy+cos")
+        XCTAssertEqual(r.lastSendReceipt?.cosOK, true)
+        XCTAssertEqual(r.lastSendReceipt?.cosPending, false)
+
+        let events = DiagLog.shared.exportObject(appVersion: "test")["events"]?.array ?? []
+        let bgHit = events.last { $0["kind"]?.string == "cmd_cos_bg" }
+        XCTAssertEqual(bgHit?["cmd_id"]?.string, receipt.cmdId)
+        XCTAssertEqual(bgHit?["cos"]?.string, "ok")
+    }
+
+    /// 14. M5: When ntfy fails (e.g. 42908) under default `awaitCosForTests == false`, `send(_:)` MUST still wait for COS.
+    func testNtfyFailureStillAwaitsSlowCosFallback() async throws {
+        let r = makeRelay(awaitCos: false)
+        r.sendTransport = { _, method, _, _ in
+            if method == "POST" {
+                return (Data(#"{"code":42908,"http":429}"#.utf8), 429)
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            return (Data(), 200)
+        }
+
+        let receipt = try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
+        XCTAssertEqual(receipt.channel, "cos-only")
+        XCTAssertFalse(receipt.ntfyOK)
+        XCTAssertTrue(receipt.cosOK)
+        XCTAssertFalse(receipt.cosPending)
+        XCTAssertEqual(receipt.statusText("已派：现在跑一趟"), "已派：现在跑一趟（经云端补收）")
+    }
+
+    /// 15. H1 App-side: LIVE_ONLY actions (`refresh` / `watch` / `estop`) fail cleanly on ntfy 42908 instead of pretending COS succeeded,
+    ///     and skip COS writes entirely; durable actions still fall back to COS with 「（经云端补收）」.
+    func testLiveOnlyActionsFailOnNtfy42908AndSkipCos() async throws {
+        for action in ["refresh", "watch", "estop"] {
+            // 15a. ntfy 42908 + mock COS 200 -> MUST throw NtfyLimit(daily: true) and make ZERO COS PUTs
+            let rFail = makeRelay(awaitCos: false)
+            let recFail = RequestRecorder()
+            rFail.sendTransport = { url, method, headers, body in
+                recFail.append(CapturedRequest(url: url, method: method, headers: headers, body: body))
+                if method == "POST" {
+                    return (Data(#"{"code":42908,"http":429,"error":"daily quota"}"#.utf8), 429)
+                }
+                return (Data(), 200)
+            }
+            do {
+                try await rFail.send(.object(["action": .string(action), "confirmed": .bool(true)]))
+                XCTFail("live-only action \(action) must throw on ntfy 42908 instead of returning fake COS success")
+            } catch let limit as NtfyLimit {
+                XCTAssertTrue(limit.daily, "\(action): expected daily 42908 NtfyLimit")
+                XCTAssertFalse(Live.isNetwork(limit), "\(action): 42908 is quota limit, not offline")
+                XCTAssertTrue(Live.why(limit).contains("429"), "\(action): user-facing reason must cite 429")
+            } catch {
+                XCTFail("\(action): expected NtfyLimit, got \(error)")
+            }
+            XCTAssertEqual(recFail.all.filter { $0.method == "PUT" }.count, 0, "\(action): must not PUT live-only action to COS")
+            XCTAssertEqual(recFail.all.filter { $0.method == "POST" }.count, 1)
+            XCTAssertEqual(rFail.lastSendReceipt?.channel, "none")
+
+            // 15b. ntfy 200 OK -> succeeds via ntfy-only with ZERO COS PUTs
+            let rOK = makeRelay(awaitCos: false)
+            let recOK = RequestRecorder()
+            rOK.sendTransport = { url, method, headers, body in
+                recOK.append(CapturedRequest(url: url, method: method, headers: headers, body: body))
+                return (Data("{}".utf8), 200)
+            }
+            let okReceipt = try await rOK.send(.object(["action": .string(action)]))
+            XCTAssertEqual(okReceipt.channel, "ntfy-only")
+            XCTAssertTrue(okReceipt.ntfyOK)
+            XCTAssertFalse(okReceipt.cosOK)
+            XCTAssertEqual(okReceipt.cosKey, "")
+            XCTAssertEqual(recOK.all.filter { $0.method == "PUT" }.count, 0, "\(action): must skip COS PUT")
+        }
+
+        // 15c. Contrast: durable action (`set_master`) under identical ntfy 42908 + COS 200 still succeeds via COS fallback
+        let rDurable = makeRelay(awaitCos: false)
+        rDurable.sendTransport = { _, method, _, _ in
+            if method == "POST" { return (Data(#"{"code":42908}"#.utf8), 429) }
+            return (Data(), 200)
+        }
+        let durableReceipt = try await rDurable.send(.object(["action": .string("set_master"), "confirmed": .bool(true)]))
+        XCTAssertEqual(durableReceipt.channel, "cos-only")
+        XCTAssertEqual(durableReceipt.statusText("已派"), "已派（经云端补收）")
+    }
+
+    /// 16. L4: HTTP 409 only counts as COS duplicate success for overwrite-conflict codes (or empty 409), not unrelated 409 errors.
+    func testCos409OnlyAcceptsOverwriteConflictCodes() async throws {
+        let acceptedBodies = [
+            "",
+            "<Error><Code>FileAlreadyExists</Code><Message>already exists</Message></Error>",
+            "<Error><Code>ObjectAlreadyExists</Code></Error>",
+            "<Error><Code>KeyAlreadyExists</Code></Error>",
+            "<Error><Code>ForbidOverwrite</Code></Error>",
+            #"{"code":"FileAlreadyExists"}"#,
+        ]
+        for bodyText in acceptedBodies {
+            let r = makeRelay()
+            r.sendTransport = { _, method, _, _ in
+                if method == "POST" { return (Data(), 503) }
+                return (Data(bodyText.utf8), 409)
+            }
+            let rc = try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
+            XCTAssertEqual(rc.channel, "cos-only", "expected 409 overwrite code accepted: \(bodyText)")
+            XCTAssertTrue(rc.cosOK)
+        }
+
+        let rejectedBodies = [
+            "<Error><Code>PathConflict</Code><Message>conflict</Message></Error>",
+            "<Error><Code>OperationAborted</Code><Message>aborted</Message></Error>",
+            "<Error><Code>PathConflict</Code><Message>FileAlreadyExists</Message></Error>",
+            "Conflict",
+            #"{"code":"PathConflict"}"#,
+        ]
+        for bodyText in rejectedBodies {
+            let r = makeRelay()
+            r.sendTransport = { _, method, _, _ in
+                if method == "POST" { return (Data(), 503) }
+                return (Data(bodyText.utf8), 409)
+            }
+            do {
+                try await r.send(.object(["action": .string("run_now"), "confirmed": .bool(true)]))
+                XCTFail("unrelated 409 body must NOT count as success: \(bodyText)")
+            } catch {
+                XCTAssertEqual(r.lastSendReceipt?.channel, "none")
+                XCTAssertEqual(r.lastSendReceipt?.cosError, "HTTP 409")
+            }
+        }
+    }
+
+    /// 17. L5: `cmdCosBase` restricts overrides to loopback (`127.0.0.1` / `localhost` / `10.0.2.2`) or valid `https://*.cos.*.myqcloud.com`.
+    func testCmdCosBaseRejectsArbitraryNonCosHosts() {
+        let defaultURL = "https://ark-diag-1315873325.cos.ap-shanghai.myqcloud.com"
+
+        // Valid overrides
+        for (input, expected) in [
+            ("http://127.0.0.1:18082/", "http://127.0.0.1:18082"),
+            ("http://localhost:9000", "http://localhost:9000"),
+            ("https://10.0.2.2:8443/", "https://10.0.2.2:8443"),
+            ("https://other-bucket-1250000000.cos.ap-guangzhou.myqcloud.com/", "https://other-bucket-1250000000.cos.ap-guangzhou.myqcloud.com"),
+        ] {
+            UserDefaults.standard.set(input, forKey: cmdBucketOverrideKey)
+            XCTAssertEqual(cmdCosBase, expected, "valid override should be accepted: \(input)")
+        }
+
+        // Invalid / non-loopback non-COS overrides must fall back cleanly to default bucket
+        let rejected = [
+            "https://evil.example.com",
+            "http://ark-diag-1315873325.cos.ap-shanghai.myqcloud.com",
+            "https://ark-diag-1315873325.cos.ap-shanghai.myqcloud.com.evil.com",
+            "https://evil.com/ark-diag-1315873325.cos.ap-shanghai.myqcloud.com",
+            "https://user:pass@ark-diag-1315873325.cos.ap-shanghai.myqcloud.com",
+            "https://ark-diag-1315873325.cos.ap-shanghai.myqcloud.com:8443",
+            "https://ark-diag-1315873325.cos.ap-shanghai.myqcloud.com?foo=bar",
+            "https://127.0.0.1.evil.com",
+            "file:///tmp/bucket",
+        ]
+        for bad in rejected {
+            UserDefaults.standard.set(bad, forKey: cmdBucketOverrideKey)
+            XCTAssertEqual(cmdCosBase, defaultURL, "arbitrary override must be rejected: \(bad)")
+        }
+
+        // Even an invalid `ark-diag-bucket` fallback must not leak through `cmdCosBase`
+        UserDefaults.standard.removeObject(forKey: cmdBucketOverrideKey)
+        UserDefaults.standard.set("https://evil.example.com", forKey: "ark-diag-bucket")
+        XCTAssertEqual(cmdCosBase, defaultURL)
+    }
+}
+
+/// Minimal async one-shot latch for deterministic slow-COS unit tests (avoids blocking cooperative threads).
+private final class AsyncSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signaled = false
+    private var nextId = 0
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func signal() {
+        lock.lock()
+        signaled = true
+        let list = Array(waiters.values)
+        waiters.removeAll()
+        lock.unlock()
+        for w in list { w.resume() }
+    }
+
+    private func cancelWaiter(_ id: Int) {
+        lock.lock()
+        let w = waiters.removeValue(forKey: id)
+        lock.unlock()
+        w?.resume()
+    }
+
+    func wait(maxNanoseconds: UInt64) async {
+        let waiterId: Int = lock.withLock {
+            nextId += 1
+            return nextId
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        self.lock.lock()
+                        if self.signaled || Task.isCancelled {
+                            self.lock.unlock()
+                            cont.resume()
+                        } else {
+                            self.waiters[waiterId] = cont
+                            self.lock.unlock()
+                        }
+                    }
+                } onCancel: {
+                    self.cancelWaiter(waiterId)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: maxNanoseconds)
+            }
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 }
