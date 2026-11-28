@@ -42,6 +42,19 @@ var ntfyBase: String { loopbackOverride("ark-ntfy-base") ?? ntfyDefaultBase }
 /// `state <ts> <bytes>` on the topic.
 let cosBase = "https://ark-evidence-1315873325.cos.ap-shanghai.myqcloud.com"
 
+/// UserDefaults key to override the anonymous write-only COS bucket URL for `cmd/*` durable commands (unit / replay tests).
+/// When unset or empty, `cmdCosBase` falls back to `DiagUpload.bucket` (`ark-diag-bucket` → `ark-diag-1315873325`).
+let cmdBucketOverrideKey = "ark-cmd-bucket"
+
+/// The Tencent COS bucket URL (without trailing slash) for anonymous write-only `cmd/*` command persistence
+/// (`ark-diag-1315873325`, ap-shanghai, zero keys, `x-cos-forbid-overwrite: true`).
+var cmdCosBase: String {
+    var v = (UserDefaults.standard.string(forKey: cmdBucketOverrideKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if v.isEmpty { return DiagUpload.bucket }
+    while v.hasSuffix("/") { v.removeLast() }
+    return v
+}
+
 /// net.js `now()`: whole seconds since the epoch.
 func nowSec() -> Int { Int(Date().timeIntervalSince1970) }
 /// JS `Date.now()`: milliseconds since the epoch.
@@ -237,11 +250,12 @@ struct NtfyLimit: LocalizedError, Sendable {
 
 /// `fetch(url, {cache: "no-store", ...})` with the basic `URLSession.data(for:)` call only.
 func httpFetch(_ urlString: String, method: String = "GET", headers: [String: String] = [:], body: Data? = nil,
-               noStore: Bool = true) async throws -> (Data, Int) {
+               noStore: Bool = true, timeout: TimeInterval? = nil) async throws -> (Data, Int) {
     guard let url = URL(string: urlString) else { throw AppError("网址不对：\(urlString)") }
     var req = URLRequest(url: url)
     req.httpMethod = method
     if noStore { req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData }
+    if let timeout { req.timeoutInterval = timeout }
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
     req.httpBody = body
     let t0 = nowMs()
@@ -276,6 +290,40 @@ struct AlertNote: Sendable, Equatable {
 struct PinScan: Sendable, Equatable {
     var seen = 0
     var matched = 0
+}
+
+/// Delivery receipt of one dual-channel command send (`ntfy` instant + COS `cmd/*` durable write).
+struct SendReceipt: Sendable, Equatable {
+    /// Client-generated unique command id (`<ts_ms>-<uuid8>`), stamped into envelope `"cmd_id"`.
+    let cmdId: String
+    /// Unix epoch seconds stamped into envelope `"ts"` and COS object key `cmd/<ts>-<cmd_id>.json`.
+    let ts: Int
+    /// COS object key (`cmd/<ts>-<cmd_id>.json`).
+    let cosKey: String
+    /// Whether the ntfy instant POST succeeded (2xx).
+    let ntfyOK: Bool
+    /// Whether the COS durable PUT succeeded (2xx or 409 FileAlreadyExists).
+    let cosOK: Bool
+    /// Error summary when ntfy failed, else nil.
+    let ntfyError: String?
+    /// Error summary when COS failed, else nil.
+    let cosError: String?
+
+    /// Delivery channel summary: `"ntfy+cos"`, `"ntfy-only"`, `"cos-only"`, or `"none"`.
+    var channel: String {
+        switch (ntfyOK, cosOK) {
+        case (true, true): return "ntfy+cos"
+        case (true, false): return "ntfy-only"
+        case (false, true): return "cos-only"
+        case (false, false): return "none"
+        }
+    }
+
+    /// Annotates a status receipt when delivery landed via the COS fallback path only (e.g. ntfy 42908).
+    func statusText(_ base: String) -> String {
+        if !ntfyOK && cosOK { return "\(base)（经云端补收）" }
+        return base
+    }
 }
 
 /// The relay mailbox plus the page state net.js depends on.
@@ -391,16 +439,154 @@ struct PinScan: Sendable, Equatable {
 
     // MARK: mailbox
 
-    /// net.js send(body).
-    func send(_ body: JSONValue) async throws {
+    /// Timeout (seconds) for each leg of `send(_:)` (ntfy POST and COS PUT).
+    static let cmdSendTimeout: TimeInterval = 10
+
+    /// The latest delivery receipt from `send(_:)` (for diagnostics / inspection).
+    @ObservationIgnored var lastSendReceipt: SendReceipt?
+
+    /// The HTTP transport `send(_:)` uses for both ntfy POST and COS PUT; tests replace it so no request leaves the Mac.
+    @ObservationIgnored var sendTransport: @Sendable (String, String, [String: String], Data) async throws -> (Data, Int) = { url, method, headers, body in
+        try await httpFetch(url, method: method, headers: headers, body: body, noStore: true, timeout: Relay.cmdSendTimeout)
+    }
+
+    /// Generates a unique client command id (`<ts_ms>-<uuid8>`), lexicographically sortable within the same second.
+    nonisolated static func makeCmdId(nowMs ms: Double) -> String {
+        let rawMs = (ms.isFinite && ms >= 0 && ms < Double(Int64.max))
+            ? ms.rounded(.down)
+            : (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        let tsMs = Int64(max(0, rawMs))
+        let hex8 = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
+        return "\(tsMs)-\(hex8)"
+    }
+
+    /// COS object key for a durable command envelope: `cmd/<ts>-<cmd_id>.json`.
+    nonisolated static func cmdKey(ts: Int, cmdId: String) -> String {
+        "cmd/\(ts)-\(cmdId).json"
+    }
+
+    /// Full COS PUT URL for a durable command envelope: `<cmdCosBase>/cmd/<ts>-<cmd_id>.json`.
+    nonisolated static func cmdURL(ts: Int, cmdId: String) -> String {
+        "\(cmdCosBase)/\(cmdKey(ts: ts, cmdId: cmdId))"
+    }
+
+    /// Builds the wire command envelope shared byte-for-byte between ntfy POST and COS `cmd/*` PUT.
+    /// Keeps all legacy fields (`v`, `kind`, `pin`, `ts`, `body`) and adds `"cmd_id"` for cross-channel deduplication.
+    nonisolated static func commandEnvelope(pin: String, ts: Int, cmdId: String, body: JSONValue) -> JSONValue {
+        .object([
+            "v": .int(1),
+            "kind": .string("cmd"),
+            "pin": .string(pin),
+            "ts": .int(ts),
+            "cmd_id": .string(cmdId),
+            "body": body,
+        ])
+    }
+
+    private nonisolated static func postNtfy(
+        url: String,
+        payload: Data,
+        transport: @Sendable (String, String, [String: String], Data) async throws -> (Data, Int)
+    ) async -> Error? {
+        do {
+            let (data, status) = try await transport(url, "POST", [:], payload)
+            if status == 429 {
+                return NtfyLimit(daily: (try? JSONValue.parse(data))?["code"]?.number == 42908)
+            }
+            if !(200..<300).contains(status) { return AppError("HTTP \(status)") }
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private nonisolated static func putCosCmd(
+        url: String,
+        payload: Data,
+        transport: @Sendable (String, String, [String: String], Data) async throws -> (Data, Int)
+    ) async -> Error? {
+        let headers = [
+            "Content-Type": "application/json",
+            "x-cos-forbid-overwrite": "true",
+        ]
+        do {
+            let (_, status) = try await transport(url, "PUT", headers, payload)
+            // 409 FileAlreadyExists with x-cos-forbid-overwrite means an earlier write of this exact key already landed.
+            if (200..<300).contains(status) || status == 409 { return nil }
+            return AppError("HTTP \(status)")
+        } catch {
+            return error
+        }
+    }
+
+    private nonisolated static func dualSendError(ntfy: Error, cos: Error) -> Error {
+        if ntfy is NtfyLimit { return ntfy }
+        if ntfy is URLError { return ntfy }
+        return AppError("信箱 \(errorMessage(ntfy))；COS \(errorMessage(cos))")
+    }
+
+    /// Dual-channel command send (BLOCKER-02):
+    /// 1) Instant wakeup: POST the envelope to `ntfy` (preserves sub-second delivery, zero polling);
+    /// 2) Offline durability: in parallel, anonymously PUT the exact same JSON envelope to `ark-diag-1315873325`
+    ///    (`cmd/<ts>-<cmd_id>.json`, `x-cos-forbid-overwrite: true`, zero keys, no 24h MAX_AGE drop).
+    /// Succeeds whenever either channel lands (online instant + 7-day offline persistence + ntfy 42908 fallback);
+    /// throws only if both channels fail.
+    @discardableResult
+    func send(_ body: JSONValue) async throws -> SendReceipt {
         guard let cfg = config else { throw AppError("还没设置信箱") }
-        // ts on ntfy's clock (clockSkewMs): the relay drops an order whose ts is more than 24 h off its own clock
-        // (phone.py MAX_AGE), so a phone clock that far off had every order dropped with no receipt (edge audit 3)
-        let msg: JSONValue = .object(["v": .int(1), "kind": .string("cmd"), "pin": .string(cfg.pin),
-                                      "ts": .int(safeInt(serverNowMs() / 1000) ?? nowSec()), "body": body])
-        let (data, status) = try await httpFetch("\(ntfyBase)/\(cfg.topic)", method: "POST", body: msg.encoded())
-        if status == 429 { throw NtfyLimit(daily: (try? JSONValue.parse(data))?["code"]?.number == 42908) }
-        if !(200..<300).contains(status) { throw AppError("HTTP \(status)") }
+        #if !os(Android) && canImport(UIKit)
+        let grace = BackgroundGrace("cmd-send")
+        defer { grace.end() }
+        #endif
+        let ms = serverNowMs()
+        let ts = safeInt(ms / 1000) ?? nowSec()
+        let cmdId = Self.makeCmdId(nowMs: ms)
+        let msg = Self.commandEnvelope(pin: cfg.pin, ts: ts, cmdId: cmdId, body: body)
+        let payload = msg.encoded()
+        let ntfyURL = "\(ntfyBase)/\(cfg.topic)"
+        let cosKey = Self.cmdKey(ts: ts, cmdId: cmdId)
+        let cosURL = "\(cmdCosBase)/\(cosKey)"
+        let transport = sendTransport
+
+        async let ntfyTask = Self.postNtfy(url: ntfyURL, payload: payload, transport: transport)
+        async let cosTask = Self.putCosCmd(url: cosURL, payload: payload, transport: transport)
+        let (ntfyErr, cosErr) = await (ntfyTask, cosTask)
+
+        let ntfyReason = ntfyErr.map(errorMessage)
+        let cosReason = cosErr.map(errorMessage)
+        let receipt = SendReceipt(
+            cmdId: cmdId,
+            ts: ts,
+            cosKey: cosKey,
+            ntfyOK: ntfyErr == nil,
+            cosOK: cosErr == nil,
+            ntfyError: ntfyReason,
+            cosError: cosReason
+        )
+        lastSendReceipt = receipt
+
+        var diagFields: [String: String] = [
+            "cmd_id": cmdId,
+            "cos_key": cosKey,
+            "channel": receipt.channel,
+            "ntfy": receipt.ntfyOK ? "ok" : "fail",
+            "cos": receipt.cosOK ? "ok" : "fail",
+        ]
+        if let action = body["action"]?.string, !action.isEmpty { diagFields["action"] = action }
+        if let ntfyReason { diagFields["ntfy_error"] = ntfyReason }
+        if let cosReason { diagFields["cos_error"] = cosReason }
+        DiagLog.shared.record("cmd_send", diagFields)
+
+        if let ntfyErr, let cosErr {
+            logger.info("cmd send failed on both ntfy (\(ntfyReason ?? "")) and COS (\(cosReason ?? "")) for \(cosKey)")
+            throw Self.dualSendError(ntfy: ntfyErr, cos: cosErr)
+        }
+        if let cosReason {
+            logger.info("cmd send: ntfy ok, COS failed (\(cosReason)) for \(cosKey)")
+        } else if let ntfyReason {
+            logger.info("cmd send: COS ok, ntfy failed (\(ntfyReason)) for \(cosKey)")
+        }
+        return receipt
     }
 
     /// net.js readMessages(since): the `message` events of the topic. `cache: no-store` plus a changing

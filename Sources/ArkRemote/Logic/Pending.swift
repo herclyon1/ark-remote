@@ -406,13 +406,13 @@ struct PendingBar: Sendable, Equatable {
         }
         do {
             let resentAt = nowSec()   // before the POST, as Edits.send does (app-opt-round7-1108 R7-01)
-            try await relay.send(body)
+            let receipt = try await relay.send(body)
             items[key]?.resentAt = resentAt
             if p.src == "relay" { items[key]?.body = body }
             items[key]?.mismatchAt = nil
             items[key]?.elsewhere = nil
             savePending()
-            Feedback.status("又发了一次")   // pending.js:117; the row's own line says 「已寄出 HH:MM」 again
+            Feedback.status(receipt.statusText("又发了一次"))   // pending.js:117; the row's own line says 「已寄出 HH:MM」 again
         } catch {
             // pending.js:118: a reason is a sentence: alert, not the one-line HUD
             Feedback.alert("发不出去", Live.why(error))
