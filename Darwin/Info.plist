@@ -11,12 +11,12 @@
 			<array>
 				<string>arkremote</string>
 			</array>
-			<key>ArkClickerHost</key>
+		</dict>
+	</array>
+	<key>ArkClickerHost</key>
 	<string>$(ARK_CLICKER_HOST)</string>
 	<key>ArkClickerTopic</key>
 	<string>$(ARK_CLICKER_TOPIC)</string>
-</dict>
-	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>
