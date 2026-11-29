@@ -45,6 +45,7 @@ open class AndroidAppMain: Application {
         super.onCreate()
         logger.info("starting app")
         ProcessInfo.launch(applicationContext)
+        CryptoBridge.start()
         AppDelegate.shared.onInit()
         // crash-rec (Logic/CrashRec.swift): keep an uncaught exception's message and stack, then let the previous handler kill the app
         val prevHandler = java.lang.Thread.getDefaultUncaughtExceptionHandler()

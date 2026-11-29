@@ -192,6 +192,19 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         #endif
     }
 
+    // MARK: Native digests (Android; CryptoBridge.kt registers JDK MessageDigest / Mac at startup)
+
+    /// AndroidAppMain hands over the native JDK MD5 / SHA-256 / HMAC-SHA256 entry points once at startup.
+    /* SKIP @bridge */public func registerCrypto(
+        md5Hex: @escaping (String) -> String,
+        sha256Hex: @escaping (String) -> String,
+        hmacSHA256Hex: @escaping (String, String) -> String
+    ) {
+        #if os(Android)
+        Hash.hooks = Hash.Hooks(md5Hex: md5Hex, sha256Hex: sha256Hex, hmacSHA256Hex: hmacSHA256Hex)
+        #endif
+    }
+
     // MARK: In-app update (Android only; AppUpdater.kt drives these, Logic/AppUpdate.swift shows them)
 
     /// AndroidAppMain hands over the two Kotlin entry points once at startup: `check` (one GitHub request)
