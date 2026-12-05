@@ -15,43 +15,6 @@ kotlin {
     }
 }
 
-
-// Local untracked host/env overrides (never commit personal IPs or secrets to public repo).
-// Priority: env ARK_TOUCHPAD_HOSTS > -PARK_TOUCHPAD_HOSTS > Android/local.properties > ~/.config/ark/push.env > "".
-fun loadLocalArkEnv(): Map<String, String> {
-    val out = LinkedHashMap<String, String>()
-    val pushEnv = File(System.getProperty("user.home"), ".config/ark/push.env")
-    if (pushEnv.isFile) {
-        pushEnv.readLines().forEach { raw ->
-            val line = raw.trim()
-            if (line.isNotEmpty() && !line.startsWith("#") && '=' in line) {
-                val idx = line.indexOf('=')
-                val k = line.substring(0, idx).removePrefix("export ").trim()
-                val v = line.substring(idx + 1).trim().trim('"', '\'')
-                if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
-            }
-        }
-    }
-    val localPropsFile = rootProject.file("local.properties")
-    if (localPropsFile.isFile) {
-        val props = Properties()
-        localPropsFile.inputStream().use { props.load(it) }
-        props.stringPropertyNames().forEach { k ->
-            val v = props.getProperty(k)?.trim()
-            if (!v.isNullOrEmpty()) out[k] = v
-        }
-    }
-    return out
-}
-val arkLocalEnv = loadLocalArkEnv()
-val arkTouchpadHosts = (
-    System.getenv("ARK_TOUCHPAD_HOSTS")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: (project.findProperty("ARK_TOUCHPAD_HOSTS") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: arkLocalEnv["ark.touchpad.hosts"]
-        ?: arkLocalEnv["ARK_TOUCHPAD_HOSTS"]
-        ?: ""
-).replace("\\", "\\\\").replace("\"", "\\\"")
-
 android {
     namespace = group as String
     compileSdk = libs.versions.android.sdk.compile.get().toInt()
@@ -83,7 +46,6 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        buildConfigField("String", "ARK_TOUCHPAD_HOSTS", "\"$arkTouchpadHosts\"")
         // skip.tools.skip-build-plugin will automatically use Skip.env properties for:
         // applicationId = ANDROID_APPLICATION_ID ?? PRODUCT_BUNDLE_IDENTIFIER
         // versionCode = CURRENT_PROJECT_VERSION

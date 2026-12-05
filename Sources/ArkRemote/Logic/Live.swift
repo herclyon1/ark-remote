@@ -88,6 +88,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     var deviceOnline = true {
         didSet {
             guard deviceOnline != oldValue else { return }
+            NtfyStream.setOnline(deviceOnline)
             netOk = deviceOnline
             updateLive()
             if deviceOnline { backOnline() }
@@ -110,6 +111,8 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// The live stream's half-arrived chunked states: sid -> (index -> slice) (Relay.joinChunks).
     @ObservationIgnored private var liveChunks: [String: [Int: String]] = [:]
     @ObservationIgnored private var timers: [Task<Void, Never>] = []
+    @ObservationIgnored private var askWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var cosStateTask: Task<Void, Never>?
 
     init(relay: Relay = .shared, pending: Pending = .shared) {
         self.relay = relay
@@ -193,7 +196,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         busy = false
     }
 
-    private static func atOf(_ v: JSONValue?) -> Double? { v?["at"]?.number }
+    private static func atOf(_ v: JSONValue?) -> Double? { v?["at"]?.strictNumber }
 
     private func pingInner(minAt: Int?, cfg: RelayConfig) async {
         let floor = Double(minAt ?? 0)
@@ -216,11 +219,11 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             return
         }
 
-        let t0 = nowMs()
+        let t0 = RecKit.mono()
         var resent = false, polled = false
         // a cancelled task (pull to refresh left mid-way) gets no sleep: `try?` returned at once and the loop spun on the
         // main actor for the whole 11 s (edge audit 10)
-        while nowMs() - t0 < 11000 && !Task.isCancelled {
+        while RecKit.mono() - t0 < 11000 && !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: 500_000_000) } catch { break }   // still say what is known (below)
             if let s = pingLatest, let sAt = Self.atOf(s), best == nil || sAt > (Self.atOf(best) ?? 0) { best = s }
             if let b = best, let bAt = Self.atOf(b), bAt >= floor, relay.serverNowMs() - bAt * 1000 < Self.freshMs,
@@ -230,12 +233,12 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 relay.setStatus(a < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on")
                 return
             }
-            if !resent && nowMs() - t0 > 4000 {
+            if !resent && RecKit.mono() - t0 > 4000 {
                 resent = true
                 let r = relay
                 Task { try? await r.send(.object(["action": .string("refresh")])) }
             }
-            if !polled && nowMs() - t0 > 8000 {
+            if !polled && RecKit.mono() - t0 > 8000 {
                 polled = true
                 if let s = try? await relay.latestState(since: "2h"), let sAt = Self.atOf(s),
                    best == nil || sAt > (Self.atOf(best) ?? 0) {
@@ -317,22 +320,28 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         }
         updateLive()   // show 「正在确认…」 at once, so the old 「关机」 does not hang 5 more seconds
         let r = relay
-        Task { [weak self] in
+        askWatchTask?.cancel()
+        askWatchTask = Task { [weak self] in
             do {
                 try await r.send(.object(["action": .string("watch")]))
+                guard !Task.isCancelled else { return }
                 self?.netOk = true
                 // the relay answers a watch on COS at once (even when ntfy's quota stopped its beats): read it until
                 // it counts, at most three times
-                let sent = nowMs()
+                let sent = RecKit.mono()
                 for at in Self.hbFollowUpMs {
-                    guard let me = self, me.cosHbSeen else { break }
-                    let left = sent + at - nowMs()
-                    if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left) * 1_000_000) }
+                    guard !Task.isCancelled, let me = self, me.foreground, me.cosHbSeen else { break }
+                    let left = sent + at - RecKit.mono()
+                    if left > 0 {
+                        do { try await Task.sleep(nanoseconds: UInt64(left) * 1_000_000) } catch { break }
+                    }
+                    guard !Task.isCancelled, me.foreground else { break }
                     let before = me.lastHb
                     await me.readCosHb()
                     if me.lastHb > before { break }
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 // a 429 is ntfy's quota, not our network: the verdict stays with the beats (the one on COS goes on)
                 if Self.isNetwork(error) { self?.netOk = false }
                 self?.updateLive()
@@ -344,13 +353,23 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     func probeHb() async {
         guard let cfg = relay.config else { return }
         do {
-            let (data, _) = try await httpFetch("\(ntfyBase)/\(cfg.topic)-hb/json?poll=1&since=90s&_=\(Int(nowMs()))")
+            let (data, status) = try await httpFetch("\(ntfyBase)/\(cfg.topic)-hb/json?poll=1&since=90s&_=\(Int(nowMs()))") // one-shot
+            if status == 429 {
+                // ntfy rate limit: do NOT fake "off" or overwrite COS beats
+                logger.info("probeHb rate limited (429)")
+                return
+            }
+            guard (200..<300).contains(status) else {
+                logger.info("probeHb HTTP \(status)")
+                netOk = false
+                return
+            }
             var hb: Double = 0, bye: Double = 0
             for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
                 let l = line.trimmingCharacters(in: .whitespaces)
                 if l.isEmpty { continue }
                 guard let e = try? JSONValue.parse(l), e["event"]?.string == "message" else { continue }
-                let t = (e["time"]?.number ?? 0) * 1000
+                let t = (e["time"]?.strictNumber ?? 0) * 1000
                 if e["message"]?.string == "bye" {
                     bye = max(bye, t)
                 } else {
@@ -363,7 +382,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             sawHb(max(hb, bye))
             netOk = true
         } catch {
-            netOk = false
+            if !Self.isCancel(error) { netOk = false }
         }
     }
 
@@ -372,7 +391,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// does not read as on; once counted, `every` sets the window like "hb N" does. Its `at` always updates
     /// 「最后心跳」. With `show` false the status line is left alone (refresh sets its own).
     func readCosHb(show: Bool = true) async {
-        guard let b = await relay.cosHb(), let atS = b["at"]?.number, atS > 0 else { return }
+        guard let b = await relay.cosHb(), let atS = b["at"]?.strictNumber, atS > 0 else { return }
         cosHbSeen = true
         let at = min(atS * 1000, relay.serverNowMs())   // a machine clock ahead must not keep 「开机中」 past a power cut
         sawHb(at)
@@ -382,10 +401,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 pendingUntil = 0
             }
         } else {
-            let cosEvery = b["cos_every"]?.number ?? 30
+            let cosEvery = b["cos_every"]?.strictNumber ?? 30
             if relay.serverNowMs() - at < cosEvery * 2000 + 30000 && at > lastHb {
                 lastHb = at
-                if let n = safeInt(b["every"]?.number), n > 0 { hbEvery = n }
+                if let n = safeInt(b["every"]?.strictNumber), n > 0 { hbEvery = n }
             }
         }
         if show { updateLive() }
@@ -426,13 +445,13 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
 
     /// ntfy stamps an open / keepalive event with its own now: the clock the stamps are judged against (Relay.clockSkewMs).
     private func tookServerTime(_ d: JSONValue) {
-        guard let ev = d["event"]?.string, ev == "open" || ev == "keepalive", let t = d["time"]?.number, t > 0 else { return }
+        guard let ev = d["event"]?.string, ev == "open" || ev == "keepalive", let t = d["time"]?.strictNumber, t > 0 else { return }
         relay.clockSkewMs = t * 1000 - nowMs()
     }
 
     private func onLiveEvent(_ d: JSONValue, cfg: RelayConfig) {
         if let ev = d["event"]?.string, ev != "message" { tookServerTime(d); return }
-        let t = (d["time"]?.number ?? 0) * 1000
+        let t = (d["time"]?.strictNumber ?? 0) * 1000
         if d["topic"]?.string == cfg.topic + "-hb" {
             sawHb(t)
             // by time, not by arrival (edge audit 25): an older beat must not undo a later bye, nor a bye an older beat
@@ -492,6 +511,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// no more, and the line read 「关机」 until the 8-minute renewal (edge audit 5). Ask at once, and read the beat on COS.
     private func backOnline() {
         guard foreground, relay.config != nil else { return }
+        startLive()
         askWatch()
         Task { [weak self] in await self?.readCosHb() }
     }
@@ -505,8 +525,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         relay.pinScan = PinScan()
         relay.cosPinBad = false
         pending.clearAll()
+        LastGoodStore.clearAll()
         lastHb = 0
         hbSeen = 0
+        cosHbSeen = false
         UserDefaults.standard.removeObject(forKey: Self.hbSeenKey)
     }
 
@@ -519,8 +541,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         startLive()
         // the newest state the machine stored, once per open (no timer)
         let r = relay
-        Task { @MainActor in
+        cosStateTask?.cancel()
+        cosStateTask = Task { @MainActor [weak self] in
             if await r.readCosState() {
+                guard !Task.isCancelled, let self, self.foreground else { return }
                 self.stateIsLife()
                 self.updateLive()
             }
@@ -553,6 +577,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     func stop() {
         for t in timers { t.cancel() }
         timers = []
+        askWatchTask?.cancel()
+        askWatchTask = nil
+        cosStateTask?.cancel()
+        cosStateTask = nil
         stopLive()
     }
 }
@@ -579,7 +607,20 @@ final class NtfyStream: @unchecked Sendable {
     /// Streams with a read open on the Kotlin side, by generation, until that read has ended.
     nonisolated(unsafe) private static var reads: [Int: NtfyStream] = [:]
     nonisolated(unsafe) private static var lastGen = 0
+    nonisolated(unsafe) private static var networkOnline = true
     private static let readsLock = NSLock()
+
+    static func setOnline(_ online: Bool) {
+        readsLock.lock()
+        networkOnline = online
+        readsLock.unlock()
+    }
+
+    private static var isNetworkOnline: Bool {
+        readsLock.lock()
+        defer { readsLock.unlock() }
+        return networkOnline
+    }
 
     private let topics: String
     private let since: String
@@ -588,6 +629,7 @@ final class NtfyStream: @unchecked Sendable {
     private var gen: Int?
     private var closed = false
     private var lastId: String?
+    private var retryDelaySec: Double = 3
     /// Events not yet handed to the main actor, and whether a drain is under way: one drain at a time hands them over
     /// in the order they came (edge audit 25).
     private var queue: [JSONValue] = []
@@ -604,6 +646,7 @@ final class NtfyStream: @unchecked Sendable {
             DiagLog.shared.record("stream", ["state": "dropped", "error": "no stream reader"])
             return
         }
+        guard Self.isNetworkOnline else { return }
         lock.lock()
         guard !closed, gen == nil else { lock.unlock(); return }
         let url = "\(ntfyBase)/\(topics)/json?since=\(lastId ?? since)"
@@ -637,7 +680,8 @@ final class NtfyStream: @unchecked Sendable {
         s.take(e, gen: gen)
     }
 
-    /// ArkRemoteAppDelegate.onStreamEnd, on the read's thread: reconnect 3 s later from the last id seen, unless closed.
+    /// ArkRemoteAppDelegate.onStreamEnd, on the read's thread: reconnect with exponential backoff (3→6→12→24→60 s),
+    /// pausing when offline (Live.backOnline reopens immediately when connectivity returns).
     static func ended(gen: Int, error: String) {
         readsLock.lock()
         let found = reads.removeValue(forKey: gen)
@@ -646,16 +690,19 @@ final class NtfyStream: @unchecked Sendable {
         s.lock.lock()
         let reconnect = !s.closed && s.gen == gen
         if s.gen == gen { s.gen = nil }
+        let delay = s.retryDelaySec
+        if reconnect { s.retryDelaySec = min(60, max(3, delay * 2)) }
         s.lock.unlock()
         DiagLog.shared.record("stream", ["state": reconnect ? "dropped" : "closed", "error": error == "closed" ? "" : error])
-        guard reconnect else { return }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak s] in s?.open() }
+        guard reconnect, Self.isNetworkOnline else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak s] in s?.open() }
     }
 
     private func take(_ e: JSONValue, gen g: Int) {
         lock.lock()
         guard !closed, gen == g else { lock.unlock(); return }
         if let id = e["id"]?.string { lastId = id }
+        if e["event"]?.string == "open" { retryDelaySec = 3 }
         queue.append(e)
         let start = !draining
         draining = true
@@ -684,6 +731,21 @@ final class NtfyStream: @unchecked Sendable {
 /// (https://developer.apple.com/documentation/foundation/urlsession/asyncbytes): one Task reads, reconnects and
 /// hands each event to the main actor in order; close() cancels it, which cancels the request.
 final class NtfyStream: @unchecked Sendable {
+    nonisolated(unsafe) private static var networkOnline = true
+    private static let onlineLock = NSLock()
+
+    static func setOnline(_ online: Bool) {
+        onlineLock.lock()
+        networkOnline = online
+        onlineLock.unlock()
+    }
+
+    private static var isNetworkOnline: Bool {
+        onlineLock.lock()
+        defer { onlineLock.unlock() }
+        return networkOnline
+    }
+
     private let topics: String
     private let since: String
     private let onEvent: @MainActor (JSONValue) -> Void
@@ -717,7 +779,9 @@ final class NtfyStream: @unchecked Sendable {
     private var isClosed: Bool { lock.withLock { closed } }
 
     private func read() async {
+        var backoffSec: Double = 3
         while !isClosed {
+            guard Self.isNetworkOnline else { return }
             guard let url = URL(string: "\(ntfyBase)/\(topics)/json?since=\(lock.withLock { lastId } ?? since)") else { return }
             var req = URLRequest(url: url)
             req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -726,11 +790,16 @@ final class NtfyStream: @unchecked Sendable {
             DiagLog.shared.record("stream", ["state": "connecting"])
             var failure: Error?
             do {
-                let (bytes, _) = try await session.bytes(for: req)
+                let (bytes, resp) = try await session.bytes(for: req)
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else { throw AppError("HTTP \(status)") }
                 for try await line in bytes.lines {
                     guard let e = try? JSONValue.parse(Data(line.utf8)) else { continue }
                     if let id = e["id"]?.string { lock.withLock { lastId = id } }
-                    if e["event"]?.string == "open" { DiagLog.shared.record("stream", ["state": "open"]) }
+                    if e["event"]?.string == "open" {
+                        backoffSec = 3
+                        DiagLog.shared.record("stream", ["state": "open"])
+                    }
                     if isClosed { break }
                     let f = onEvent
                     await MainActor.run { f(e) }   // one at a time, so events are handled in the order they came
@@ -740,9 +809,11 @@ final class NtfyStream: @unchecked Sendable {
             }
             session.invalidateAndCancel()
             let reconnect = !isClosed
-            DiagLog.shared.record("stream", ["state": reconnect ? "dropped" : "closed", "error": failure.map { errorMessage($0) } ?? ""])
-            guard reconnect else { return }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            DiagLog.shared.record("stream", ["state": reconnect ? "dropped" : "closed", "error": failure.map { DiagLog.redact(errorMessage($0)) } ?? ""])
+            guard reconnect, Self.isNetworkOnline else { return }
+            let delayNs = UInt64(backoffSec * 1_000_000_000)
+            backoffSec = min(60, backoffSec * 2)
+            do { try await Task.sleep(nanoseconds: delayNs) } catch { return }
         }
     }
 }

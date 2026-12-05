@@ -161,9 +161,12 @@ enum StatusCommands {
                 body: .object(["action": .string("echo_farm_stop")]), okText: "已收工", anchor: "echo_farm_stop")   // view.js:1246
         }
         a.confirm = { q in
+            guard !sendingAnchors.contains(q.anchor) else { return }
+            sendingAnchors.insert(q.anchor)
             let pressed = nowSec()
             Task {
-                if let why = await send(q) {
+                defer { sendingAnchors.remove(q.anchor) }
+                if let why = await StatusCommands.send(q) {
                     // view.js oneShot: the 「发不出去」 alert with the reason, StatusTab's one-button alert (125)
                     ask.wrappedValue = StatusAsk.notice("发不出去", why)
                 } else if q.isEstop {
@@ -179,6 +182,9 @@ enum StatusCommands {
         a.resend = { id in Task { await Pending.shared.resend(id) } }   // pending.js [data-again] → resend(key)
         return a
     }
+
+    /// Active command anchors currently in flight so rapid double-taps cannot dispatch duplicate commands.
+    private static var sendingAnchors = Set<String>()
 
     /// Why 开始刷 cannot be pressed yet, or nil (view.js:1228 / :1239 said these in a toast; HIG Entering data: "make the
     /// button available only after people enter the data you require").

@@ -26,7 +26,7 @@ struct WuwaTab: View {
             tacetShots = relay["无音区截图"]?.truthy ?? false
             parkDone = weekly["周常乐园"]?["本周已完成"]?.truthy ?? false
             bossDone = wb["本周已打"]?.truthy ?? false
-            let n = Int(wb["第几个周本"]?.number ?? 1)
+            let n = safeInt(wb["第几个周本"]?.strictNumber) ?? 1
             bossIndex = n == 0 ? 1 : n
             bossName = wb["名字"]?.string ?? ""
         }
@@ -49,14 +49,14 @@ struct WuwaTab: View {
                                 lastGoodMaster: lastGood.map { ewShown($0, game: Self.game, edits: edits) },
                                 tacetShots: edits[Self.tacetKey]?.to.bool ?? sentTacet ?? bits.tacetShots,
                                 parkDone: bits.parkDone, weeklyBossDone: bits.bossDone,
-                                weeklyBossIndex: Int(edits[Self.bossKey]?.to.number ?? Double(bossBase)),
+                                weeklyBossIndex: safeInt(edits[Self.bossKey]?.to.strictNumber) ?? bossBase,
                                 weeklyBossNames: bits.bossName.isEmpty ? [:] : [bits.bossIndex: bits.bossName],
                                 tags: tags(master))
         WuwaPage(data: data, onChange: { path, v in
             let machine = ewEffectiveMaster(master, lastGood: lastGood).0
             let label = ewLabel([WuwaSchema.group], machine ?? master, path)
             let (k, e) = EWSave.masterEdit(game: Self.game, path: path, label: label, to: v,
-                                           machine: Self.base(path: path, machine: machine?.values[path]))
+                                           machine: ewBase(game: Self.game, path: path, machine: machine?.values[path]))
             ewPutEdit(k, e)   // a row changed again keeps its place in the review order
         }, onRelaySwitch: { id, on in
             // RELAY_SWITCHES tacet_shots (schema.js:260-262); a flip back to what it showed before drops the edit (view.js:1251-1258)
@@ -91,18 +91,8 @@ struct WuwaTab: View {
         return out
     }
 
-    /// view.js:1286 base(): a config row's value before this change is the sent-but-unconfirmed one while it is on its way,
-    /// else the machine's. A sent partial dict (boxes) goes on top of the machine's, as ewShown draws it.
-    @MainActor private static func base(path: String, machine: EWValue?) -> EWValue? {
-        guard let sent = Pending.shared.items["master|\(Self.game)|\(path)"]?.to.ewValue else { return machine }
-        if case .boxes(let part) = sent {
-            return .boxes((machine?.boxValues ?? [:]).merging(part) { _, b in b })
-        }
-        return sent
-    }
-
     private func load() async {
-        if let s = try? await Relay.shared.latestState() { _ = Relay.shared.adopt(s) }
+        // Reuse snapshot managed by Live / AppGlue / StatusTab instead of firing latestState() on every tab switch.
         sync()
     }
 

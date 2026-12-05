@@ -44,6 +44,8 @@ object AppUpdater {
     @Volatile private var latestVersion: String? = null
     /// The release asset's `size` in bytes (0 when GitHub gave none).
     @Volatile private var apkSize: Long = 0
+    /// Optional SHA-256 hex digest from GitHub release asset `digest` ("sha256:...").
+    @Volatile private var apkSha256: String? = null
     /// The session waiting on the system's confirm sheet; abandoned when 「继续安装」 commits a new one.
     @Volatile internal var waitingSession: Int = -1
     /// The session committed without the confirm sheet (setRequireUserAction NOT_REQUIRED), and the ones we abandoned.
@@ -71,31 +73,39 @@ object AppUpdater {
         thread(name = "ark-update-check") {
             try {
                 val conn = URL(LATEST).openConnection() as HttpURLConnection
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 15_000
-                conn.setRequestProperty("Accept", "application/vnd.github+json")
-                conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-                conn.setRequestProperty("User-Agent", "ark-remote/${BuildConfig.VERSION_NAME}")
-                val code = conn.responseCode
-                if (code != 200) {
-                    logger.warning("update check: HTTP ${code}")
+                val body: String
+                try {
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 15_000
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    conn.setRequestProperty("User-Agent", "ark-remote/${BuildConfig.VERSION_NAME}")
+                    val code = conn.responseCode
+                    if (code != 200) {
+                        logger.warning("update check: HTTP ${code}")
+                        return@thread
+                    }
+                    body = conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
                     conn.disconnect()
-                    return@thread
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
                 val release = JSONObject(body)
                 val tag = release.optString("tag_name")
                 val version = tag.trim().removePrefix("v").removePrefix("V")
                 val assets = release.optJSONArray("assets")
                 var url: String? = null
                 var size = 0L
+                var sha256: String? = null
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val a = assets.getJSONObject(i)
                         if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
                             url = a.optString("browser_download_url").takeIf { it.startsWith("https://") }
                             size = a.optLong("size", 0L)
+                            val rawDigest = a.optString("digest", "").trim()
+                            if (rawDigest.startsWith("sha256:", ignoreCase = true)) {
+                                sha256 = rawDigest.substringAfter(":").lowercase().takeIf { it.length == 64 }
+                            }
                             if (url != null) break
                         }
                     }
@@ -106,6 +116,7 @@ object AppUpdater {
                     apkURL = url
                     latestVersion = version
                     apkSize = size
+                    apkSha256 = sha256
                     prune(keep = version)
                     delegate.onUpdateAvailable(version = version, canInstall = app.packageManager.canRequestPackageInstalls())
                 } else {
@@ -121,7 +132,12 @@ object AppUpdater {
 
     /// 「更新」: the install permission first (no point downloading without it), then download and install.
     private fun install() {
-        val url = apkURL ?: return
+        val url = apkURL
+        if (url == null) {
+            delegate.onUpdateError(message = "下载地址还没拿到，正在重新检查更新，请稍后再试")
+            check()
+            return
+        }
         if (!app.packageManager.canRequestPackageInstalls()) {
             delegate.onUpdateNeedsPermission()
             try {
@@ -158,14 +174,51 @@ object AppUpdater {
 
     private class HttpStatus(val code: Int) : IOException("HTTP ${code}")
     private class ShortDownload : IOException("short download")
+    private class CorruptApk(msg: String) : IOException(msg)
 
     private fun downloadError(e: Exception): String = when (e) {
         is UnknownHostException -> "连不上网络"
         is SocketTimeoutException -> "网络超时"
         is HttpStatus -> "服务器返回 ${e.code}"
         is ShortDownload -> "文件没下载完整"
+        is CorruptApk -> e.message ?: "安装包校验失败"
         is IOException -> "网络中断或存储空间不足"
         else -> "未知错误"
+    }
+
+    private fun sha256Hex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifyApk(file: File, expectedSha256: String?): Boolean {
+        if (expectedSha256 != null) {
+            val got = sha256Hex(file)
+            if (!got.equals(expectedSha256, ignoreCase = true)) {
+                logger.warning("update: sha256 mismatch for ${file.name}: expected ${expectedSha256}, got ${got}")
+                return false
+            }
+        }
+        val info = try {
+            @Suppress("DEPRECATION")
+            app.packageManager.getPackageArchiveInfo(file.path, 0)
+        } catch (e: Exception) {
+            logger.warning("update: archive inspect failed for ${file.name}: ${e}")
+            null
+        }
+        if (info == null || info.packageName != app.packageName) {
+            logger.warning("update: invalid APK or package mismatch for ${file.name}: ${info?.packageName}")
+            return false
+        }
+        return true
     }
 
     private fun updateDir(): File = File(app.cacheDir, "update").also { it.mkdirs() }
@@ -191,18 +244,23 @@ object AppUpdater {
     /// on failure: a failed, cancelled or refused install leaves it for the next tap.
     private fun cachedApk(url: String, version: String, size: Long): File {
         val file = apkFile(version)
+        val expectedSha = apkSha256
         if (file.exists()) {
-            if (size <= 0 || file.length() == size) {
+            if ((size <= 0 || file.length() == size) && verifyApk(file, expectedSha)) {
                 logger.info("update: reusing ${file.name} (${file.length()} bytes)")
                 delegate.onUpdateProgress(done = file.length().toInt(), total = file.length().toInt())
                 return file
             }
-            logger.warning("update: ${file.name} is ${file.length()} bytes, release says ${size}; downloading again")
+            logger.warning("update: cached ${file.name} invalid (${file.length()} bytes, release says ${size}); downloading again")
             file.delete()
         }
         val part = File(updateDir(), file.name + ".part")
         download(url, part, size)
         if (size > 0 && part.length() != size) throw ShortDownload()
+        if (!verifyApk(part, expectedSha)) {
+            part.delete()
+            throw CorruptApk("安装包校验未通过，已清理缓存")
+        }
         if (!part.renameTo(file)) throw IOException("rename ${part.name}")
         return file
     }
@@ -220,7 +278,14 @@ object AppUpdater {
         try {
             val code = conn.responseCode
             val append = when (code) {
-                206 -> true
+                206 -> {
+                    val cr = conn.getHeaderField("Content-Range") ?: ""
+                    if (!cr.startsWith("bytes ${start}-")) {
+                        part.delete()
+                        throw IOException("unexpected Content-Range: ${cr}")
+                    }
+                    true
+                }
                 200 -> false
                 else -> throw HttpStatus(code)
             }
@@ -295,7 +360,7 @@ object AppUpdater {
             }
             logger.info("update session ${sessionId} committed (silent ${silent})")
         } catch (e: Exception) {
-            installer.abandonSession(sessionId)
+            runCatching { installer.abandonSession(sessionId) }
             throw e
         }
     }

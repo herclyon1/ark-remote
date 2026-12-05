@@ -51,7 +51,12 @@ internal class StreamReader(
 
     fun close() {
         closed = true
-        conn?.disconnect()
+        val c = conn ?: return
+        conn = null
+        // disconnect() may touch the socket/DNS stack; never block Android's main Looper when Live.stopLive() runs.
+        thread(name = "ark-ntfy-close", isDaemon = true) {
+            runCatching { c.disconnect() }
+        }
     }
 
     fun run() {

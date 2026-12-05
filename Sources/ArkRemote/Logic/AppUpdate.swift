@@ -47,6 +47,7 @@ import SwiftUI
     private(set) var fraction: Double?
     private(set) var downloadedBytes = 0
     private(set) var totalBytes = 0
+    private(set) var hasCachedApk = false
     private(set) var message: String?
     /// 「以后」 hides the banner until the next open.
     private(set) var dismissed = false
@@ -86,6 +87,7 @@ import SwiftUI
             phase = canInstall || phase != .needsPermission ? .available : .needsPermission
             message = nil
             fraction = nil
+            hasCachedApk = false
         case .downloading, .installing, .confirming:
             break
         }
@@ -106,17 +108,22 @@ import SwiftUI
 
     func installing(message: String) {
         phase = .installing
+        hasCachedApk = true
         self.message = message
     }
 
     func confirming() {
         phase = .confirming
+        hasCachedApk = true
         message = nil
     }
 
     /// The new version is in. The system normally stops this process first; if it did not, there is nothing left to show.
     func installed() {
         phase = .idle
+        hasCachedApk = false
+        downloadedBytes = 0
+        totalBytes = 0
         message = nil
     }
 
@@ -152,6 +159,10 @@ struct TopNotices<Content: View>: View {
             if AppUpdate.shared.showsBanner { UpdateBanner() }
             if let unsent = EWSaveBar.unsentLine(count: EWEdits.shared.items.count) {
                 UnsentRow(text: unsent)
+                // Do not let unsent local edits hide a red mismatch bar from an earlier send.
+                if let bar = Pending.shared.bar, bar.hasMismatch {
+                    PendingBarView(bar: bar)
+                }
             } else if let bar = Pending.shared.bar {
                 PendingBarView(bar: bar)
             } else if let note = Feedback.shared.note {
@@ -245,10 +256,12 @@ struct UpdateBanner: View {
         case .confirming:
             return "在系统弹出的界面里点「安装」。关掉了的话，点「继续安装」再打开，不用重新下载。"
         case .failed:
-            // AppUpdater keeps the file through every failure (cachedApk): a cut-off download resumes, a refused or
-            // cancelled install reuses the whole file
-            return update.message.map {
-                $0 + ($0.hasPrefix("下载没完成") ? "。下好的部分留着，重试会接着下。" : "。安装包留着，重试不用重新下载。")
+            // Only promise resume / reuse when a partial or complete file actually exists from this download.
+            return update.message.map { msg in
+                if msg.hasPrefix("下载没完成") {
+                    return update.downloadedBytes > 0 ? msg + "。下好的部分留着，重试会接着下。" : msg
+                }
+                return update.hasCachedApk ? msg + "。安装包留着，重试不用重新下载。" : msg
             }
         case .idle:
             return nil

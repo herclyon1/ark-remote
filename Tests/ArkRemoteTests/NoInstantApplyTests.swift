@@ -72,17 +72,19 @@ final class NoInstantApplyTests: XCTestCase {
         XCTAssertEqual(Self.strays(files), [], "a send outside save → review → 寄出 / a confirmed command")
         // each allowed place is reached only from its yes
         XCTAssertEqual(Set(Self.callers("EWSave.send(", in: files)), ["Sources/ArkRemote/Pages/Shell/SaveBar.swift go"])
-        XCTAssertEqual(Set(Self.callers("StatusCommands.send(", in: files)), ["Sources/ArkRemote/Pages/Shell/StatusTab.swift body"])
+        XCTAssertEqual(Set(Self.callers("StatusCommands.send(", in: files)),
+                       ["Sources/ArkRemote/Pages/Status/StatusCommands.swift actions"])
         XCTAssertEqual(Set(Self.callers("MonthCardStore.shared.register(", in: files)),
                        ["Sources/ArkRemote/Pages/Status/MonthCardRows.swift register"])
         let bar = try RepoFiles.lines("Sources/ArkRemote/Pages/Shell/SaveBar.swift").map(RepoFiles.code)
         let goCalls = bar.filter { $0.contains("go()") && !$0.contains("func go()") }
         XCTAssertEqual(goCalls.count, 1, "go() is called from more than the review's 寄出 button")
         XCTAssertTrue(goCalls.first?.contains("Button(\"寄出") ?? false, "go() is not the 寄出 button's action")
-        // the 状态 commands go out from the alert's confirming button
-        let tab = try RepoFiles.lines("Sources/ArkRemote/Pages/Shell/StatusTab.swift").map(RepoFiles.code)
-        let at = try XCTUnwrap(tab.firstIndex { $0.contains("StatusCommands.send(") })
-        XCTAssertTrue(tab[..<at].suffix(12).contains { $0.contains(".alert(") }, "StatusCommands.send is not inside the alert")
+        // the 状态 commands go out only from StatusPage's confirmationDialog (StatusAsking -> actions.confirm)
+        let page = try RepoFiles.lines("Sources/ArkRemote/Pages/Status/StatusPage.swift").map(RepoFiles.code)
+        let confirmLines = page.filter { $0.contains("actions.confirm") }
+        XCTAssertFalse(confirmLines.isEmpty)
+        XCTAssertTrue(confirmLines.allSatisfy { $0.contains("StatusAsking(") }, "actions.confirm is wired outside StatusAsking")
     }
 
     /// A Toggle that sends from its setter, as the 10-07 pages did, is caught; the review's own send is not.

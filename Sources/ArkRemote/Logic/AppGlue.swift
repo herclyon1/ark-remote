@@ -68,6 +68,7 @@ import SwiftUI
             }
             fillLiveVals()
             Pending.shared.reconcile()
+            MonthCardStore.shared.reconcile()
         }
         // the cached state the app starts with counts too (the 状态 switches compare against liveVals)
         if let snap = Relay.shared.snap {
@@ -113,6 +114,10 @@ import SwiftUI
         live.foreground = true
         live.start()
         Task { await live.becameVisible() }
+        Task {
+            MonthCardStore.shared.reconcile()
+            await MonthCardStore.shared.resend()
+        }
         // a 免输入链接 copied while away (Pages/Phone/PhoneTab.swift); before setup SetupScreen.onAppear takes it
         clipboardDue = true
         takeClipboardIfDue()

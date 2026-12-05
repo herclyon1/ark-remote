@@ -44,7 +44,7 @@ struct EndfieldTab: View {
     }
 
     private func load() async {
-        if let s = try? await Relay.shared.latestState() { _ = Relay.shared.adopt(s) }
+        // Reuse snapshot managed by Live / AppGlue / StatusTab instead of firing latestState() on every tab switch.
         sync()
     }
 

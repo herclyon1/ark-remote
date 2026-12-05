@@ -331,7 +331,7 @@ struct PendingBar: Sendable, Equatable {
     /// Two receipts answer the same press: the same send second and target when the relay wrote them (modes.py
     /// add_receipt "ts" / "target", relay-opt-round6-1108 R6-04), else the same 「MM-dd HH:mm」 `sent`, as before.
     static func sameSend(_ a: JSONValue, _ b: JSONValue) -> Bool {
-        if let ta = a["ts"]?.number, let tb = b["ts"]?.number {
+        if let ta = a["ts"]?.strictNumber, let tb = b["ts"]?.strictNumber {
             return ta == tb && (a["target"]?.string ?? "") == (b["target"]?.string ?? "")
         }
         return (a["sent"]?.jsString ?? "") == (b["sent"]?.jsString ?? "")
@@ -358,13 +358,9 @@ struct PendingBar: Sendable, Equatable {
         case "master": action = "set_master"
         default: action = "set_config"
         }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = machineZone
-        f.dateFormat = "MM-dd HH:mm"   // modes.py:584-587
         // sentAt is this phone's clock, `sent` / `ts` ntfy's (Net.send) and `at` the machine's: compare on ntfy's (edge audit 3)
         let since = Double(p.resentAt ?? p.sentAt) + relay.clockSkewMs / 1000
-        let from = f.string(from: Date(timeIntervalSince1970: since - 60))
+        let from = formatMachineDate(Date(timeIntervalSince1970: since - 60), format: "MM-dd HH:mm")
         let want = Self.target(of: p)
         let rcs = relay.snap?["relay"]?["最近指令"]?.array ?? []
         return rcs.filter { r in
@@ -374,9 +370,13 @@ struct PendingBar: Sendable, Equatable {
             if !want.isEmpty, let t = r["target"]?.string, !t.isEmpty, t != want { return false }
             // To the second when the relay wrote "ts" (sentAt and the envelope's ts are both taken before the POST,
             // R7-01; 2 s for the whole seconds each side keeps); the minute string, 60 s back, only without it.
-            if let ts = r["ts"]?.number { return ts >= since - 2 }
+            if let ts = r["ts"]?.strictNumber { return ts >= since - 2 }
             let s = r["sent"]?.jsString ?? ""
-            return (s.isEmpty ? (r["at"]?.jsString ?? "") : s) >= from
+            let stamp = s.isEmpty ? (r["at"]?.jsString ?? "") : s
+            if let d = machineDate(stamp: stamp) {
+                return d.timeIntervalSince1970 >= since - 60
+            }
+            return stamp >= from
         }
     }
 

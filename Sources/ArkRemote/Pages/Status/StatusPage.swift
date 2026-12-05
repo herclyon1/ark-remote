@@ -155,6 +155,7 @@ struct StatusPage: View {
         // scroll to item 0 (List.swift:233-237) runs only from a tap on the top bar (Navigation.swift:411-413).
         // .id resets the remembered list state through key() (AdditionalViewModifiers.swift:1730-1750). No animation.
         .id(reselect)
+        .onChange(of: data.echoFarm?.from) { _, _ in echoNewUntil = "" }
         // 「查看全部」 and the 月卡 rows push by value (StatusRoute), so ContentView's path can pop them on a reselect (D39).
         // On the List, not a Section or row: skip-ui's List finds its sections by type (MonthCardRows.swift), and SwiftUI
         // wants navigationDestination outside lazy containers.
@@ -951,7 +952,7 @@ func receiptShortAt(_ at: String, now: Date = Date()) -> String {
     }
 }
 
-extension Text {   // also the 用药 rows (Pages/Phone/MedicationRows.swift)
+extension Text {
     /// Digits of equal width, so a changing number or time does not shift (the Health Summary value and the Clock alarm
     /// time). Android: skip-fuse-ui marks Text.monospacedDigit() unavailable (Text/Text.swift:347-350); Roboto's
     /// digits are tabular by default, so the Text is used as it is.

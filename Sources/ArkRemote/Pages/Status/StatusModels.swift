@@ -286,39 +286,3 @@ struct StatusActions {
     var setDebugMode: (Bool) -> Void = { _ in }
     var resend: (String) -> Void = { _ in }                       // 「再发一次」 under a row, switch id
 }
-
-extension StatusData {
-    /// Demo content so the page shows something before the logic layer is wired.
-    static var sample: StatusData {
-        var d = StatusData()
-        d.deviceHead = "开机中"
-        d.deviceStatus = "实时 · 配置 1 分钟前"
-        d.online = true
-        d.nextAt = "04:00"
-        d.lastUpdate = "1 分钟前"
-        d.stamina = [
-            StatusStamina(label: "明日方舟 理智", value: 120, cap: 135, sub: "今天 19:24 回满"),
-            StatusStamina(label: "终末地 理智", value: 240, cap: 240, sub: "已满"),
-            StatusStamina(label: "鸣潮 波片", value: 141, cap: 240, sub: "明天 01:38 回满 · 备用 12 · 周本 3/3"),
-        ]
-        d.staminaSource = "05:58"
-        d.queues = [StatusQueue(name: "早班", scheduled: true, scripts: ["MAA", "MaaEnd", "OK-WW"]),
-                    StatusQueue(name: "晚班", scheduled: true, scripts: ["MAA"])]
-        d.currentQueue = "早班"
-        d.plan = [
-            StatusPlanBlock(time: "04:00", tokyo: "05:00", queueName: "早班", runsToday: true,
-                            games: [StatusPlanGame(name: "明日方舟", hints: ["刷 1-7", "领取奖励"]),
-                                    StatusPlanGame(name: "终末地", hints: ["基质刷取"]),
-                                    StatusPlanGame(name: "鸣潮", hints: ["无音区"])]),
-            StatusPlanBlock(time: "20:00", tokyo: "21:00", queueName: "晚班", runsToday: true,
-                            games: [StatusPlanGame(name: "明日方舟", hints: ["刷 1-7"])]),
-        ]
-        d.bosses = [StatusBoss(index: 1, name: "天傀劫煞"), StatusBoss(index: 2, name: "万囿牢·朽躯"),
-                    StatusBoss(index: 3, name: "梦魇亚当·重锤"), StatusBoss(index: 4, name: "无铭探索者")]
-        d.receipts = [StatusReceipt(ok: true, text: "下次跑完不关机", at: "10-02 05:40"),
-                      StatusReceipt(ok: true, text: "现在跑一趟", at: "10-02 05:31"),
-                      StatusReceipt(ok: false, text: "刷声骸：游戏没开", at: "10-01 22:10"),
-                      StatusReceipt(ok: true, text: "调试模式 90 分钟", at: "10-01 21:00")]
-        return d
-    }
-}

@@ -32,7 +32,9 @@ struct StatusTab: View {
         let _ = StatusCommands.applyEdits(edits.wrappedValue, to: &data)
         StatusPage(data: data, actions: StatusCommands.actions(data, ask: $ask, storedQueue: $storedQueue, edits: edits),
                    live: Self.liveData)
-            .refreshable { await Live.shared.ping() }
+            .refreshable {
+                Task { @MainActor in await Live.shared.ping() }
+            }
             .task {
                 // first open (view.js boot :2928-2946): say what the cached state is, then ask the mailbox; a failure is said
                 // in words (no network ≠ machine off), and a mailbox full of states none of which match the PIN says so
@@ -58,28 +60,9 @@ struct StatusTab: View {
             }
             .alert(ask?.title ?? "", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } })) {
                 if let a = ask {
-                    if a.single {
-                        // view.js ask(…, { single: true }): 「正在跑别的」 / 「发不出去」, one button, nothing sent
-                        Button(a.ok, role: .cancel) {}
-                    } else {
-                        Button(a.ok, role: a.destructive ? .destructive : nil) {
-                            let pressed = nowSec()
-                            Task {
-                                let why = await StatusCommands.send(a)
-                                if let why {
-                                    // view.js oneShot: the 「发不出去」 alert with the reason. The same .alert presents it right
-                                    // after this one has closed, with no wait (iOS 27 simulator, mailbox at a closed port:
-                                    // 「发不出去 · 网络不通」 came up at once)
-                                    ask = StatusAsk.notice("发不出去", why)
-                                } else if a.isEstop {
-                                    // only an order that went out waits for its receipt: written before the send, a
-                                    // failed one still read 「已下令停止 · 等机器回执」 for 6 hours (edge audit 4, 审查 B8)
-                                    estopAt = pressed
-                                }
-                            }
-                        }
-                        Button("取消", role: .cancel) {}
-                    }
+                    // view.js ask(…, { single: true }): 「正在跑别的」 / 「发不出去」, one button, nothing sent.
+                    // Action confirmations run through StatusPage's confirmationDialog (StatusAsking → StatusCommands.actions).
+                    Button(a.ok, role: .cancel) {}
                 }
             } message: {
                 Text(ask?.message ?? "")

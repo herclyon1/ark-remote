@@ -20,10 +20,8 @@ struct EWSaveBar: ViewModifier {
     var title: String? = nil
     @State var reviewing = false
     @State var discardAsk = false
-    /// The 「有改动没发出去」 alert's message after a send that left changes unsent (view.js:3007 ask(..., { single: true })).
-    @State var failNote: String? = nil
     /// A failure that came back while the review sheet was still going away: an alert raised then is dropped (UIKit
-    /// presents one thing at a time), so it waits for the sheet's onDismiss (Pages/Shell/Feedback.swift).
+    /// presents one thing at a time), so it waits for the sheet's onDismiss before posting to root Feedback.alert.
     @State var heldFail: String? = nil
     @State var sheetUp = false
     /// view.js:1619 goArmedAt: while the review lists a 今天不跑 / 今天照常跑, a press that began in the sheet's first
@@ -66,7 +64,7 @@ struct EWSaveBar: ViewModifier {
             // the leading edge of the top toolbar. When present, the Done button belongs on the trailing edge").
             .sheet(isPresented: $reviewing, onDismiss: {
                 sheetUp = false
-                if let f = heldFail { heldFail = nil; failNote = f }
+                if let f = heldFail { heldFail = nil; Feedback.alert("有改动没发出去", f) }
             }) {
                 NavigationStack {
                     List {
@@ -116,12 +114,10 @@ struct EWSaveBar: ViewModifier {
                     shownAt = RecKit.mono()
                     #endif
                 }
-            }
-            // view.js:3007: ask("有改动没发出去", …, "好", false, { single: true })
-            .alert("有改动没发出去", isPresented: Binding(get: { failNote != nil }, set: { if !$0 { failNote = nil } })) {
-                Button("好") {}
-            } message: {
-                Text(verbatim: failNote ?? "")
+                .onDisappear {
+                    sheetUp = false
+                    if let f = heldFail { heldFail = nil; Feedback.alert("有改动没发出去", f) }
+                }
             }
     }
 
@@ -201,7 +197,9 @@ struct EWSaveBar: ViewModifier {
             // lost a change made meanwhile on any tab, and the new value of a row changed again (edge audit 1a).
             pool.items = pool.items.filter { k, v in r.left[k] != nil || sent[k] != v }
             pool.saving = false
-            if sheetUp { heldFail = r.failure } else { failNote = r.failure }
+            if let f = r.failure {
+                if sheetUp { heldFail = f } else { Feedback.alert("有改动没发出去", f) }
+            }
         }
     }
 

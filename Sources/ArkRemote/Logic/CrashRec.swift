@@ -53,16 +53,91 @@ enum RecKit {
     /// Where the recorders keep their own files.
     static let dir: URL = URL.applicationSupportDirectory.appendingPathComponent("diag-rec", isDirectory: true)
 
+    private static let ioKey = DispatchSpecificKey<Bool>()
+    private static let ioQueue: DispatchQueue = {
+        let q = DispatchQueue(label: "ark.rec.io", qos: .utility)
+        q.setSpecific(key: ioKey, value: true)
+        return q
+    }()
+    private static let ioLock = NSLock()
+    /// A not-yet-flushed async write; `gen` is the key's sync-write generation its snapshot was taken under (nil: unguarded).
+    private struct Pending: Equatable { let v: String; let gen: Int? }
+    nonisolated(unsafe) private static var pendingWrites: [String: Pending] = [:]
+    nonisolated(unsafe) private static var scheduledKeys = Set<String>()
+    /// Per-key sync-write generation: +1 on every `set`, so an async write snapshotted before it is dropped, never written over it.
+    nonisolated(unsafe) private static var syncGens: [String: Int] = [:]
+
     private static func url(_ name: String) -> URL { dir.appendingPathComponent(name + ".json") }
 
-    /// localStorage.getItem for the recorders' own keys.
+    /// The key's current sync-write generation; take it together with the snapshot an async write will carry.
+    static func generation(_ name: String) -> Int {
+        ioLock.lock(); defer { ioLock.unlock() }
+        return syncGens[name] ?? 0
+    }
+
+    /// Caller holds ioLock.
+    private static func isCurrent(_ name: String, _ gen: Int?) -> Bool { gen == nil || gen == (syncGens[name] ?? 0) }
+
+    /// localStorage.getItem for the recorders' own keys (sees any not-yet-flushed, still-current async write first).
     static func get(_ name: String) -> String? {
+        ioLock.lock()
+        let p = pendingWrites[name]
+        let pending = p.flatMap { isCurrent(name, $0.gen) ? $0.v : nil }
+        ioLock.unlock()
+        if let pending { return pending }
         guard let d = try? Data(contentsOf: url(name)) else { return nil }
         return String(decoding: d, as: UTF8.self)
     }
 
+    /// Coalesced background write: safe to call on the UI main thread (never touches disk synchronously).
+    /// With `gen` (from `generation(_:)` when the snapshot was taken), a sync `set` of the same key since then makes it stale: dropped.
+    static func setAsync(_ name: String, _ v: String, gen: Int? = nil) {
+        ioLock.lock()
+        guard isCurrent(name, gen) else { ioLock.unlock(); return }
+        pendingWrites[name] = Pending(v: v, gen: gen)
+        let needSchedule = scheduledKeys.insert(name).inserted
+        ioLock.unlock()
+        guard needSchedule else { return }
+        ioQueue.async {
+            while true {
+                ioLock.lock()
+                guard let latest = pendingWrites[name], isCurrent(name, latest.gen) else {
+                    pendingWrites.removeValue(forKey: name)
+                    scheduledKeys.remove(name)
+                    ioLock.unlock()
+                    return
+                }
+                ioLock.unlock()
+                // On the serial ioQueue: no `set` can bump the generation between the check above and this write.
+                _ = writeSync(name, latest.v)
+                ioLock.lock()
+                if pendingWrites[name] == latest {
+                    pendingWrites.removeValue(forKey: name)
+                    scheduledKeys.remove(name)
+                    ioLock.unlock()
+                    return
+                }
+                ioLock.unlock()
+            }
+        }
+    }
+
     /// localStorage.setItem; false when the disk refused it (QuotaExceeded on the page).
+    /// Serialized on ioQueue: waits out an async write already in flight, bumps the key's generation, then writes.
     @discardableResult static func set(_ name: String, _ v: String) -> Bool {
+        let work = { () -> Bool in
+            ioLock.lock()
+            syncGens[name, default: 0] += 1
+            pendingWrites.removeValue(forKey: name)
+            ioLock.unlock()
+            return writeSync(name, v)
+        }
+        // Already on ioQueue (a fatal raised mid-write on that thread): run inline instead of deadlocking on itself.
+        if DispatchQueue.getSpecific(key: ioKey) == true { return work() }
+        return ioQueue.sync(execute: work)
+    }
+
+    private static func writeSync(_ name: String, _ v: String) -> Bool {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try Data(v.utf8).write(to: url(name), options: .atomic)
@@ -232,7 +307,7 @@ final class CrashRec: @unchecked Sendable {
     private var settleGen = 0, settleLate = false
     private var sentKeys = Set<String>()
     private var inflight: String?
-    private var busy = false, again = false
+    private var busy = false, againPending = false, againMine = false
     private(set) var sent = 0
     private(set) var lastErr: String?
 
@@ -369,8 +444,8 @@ final class CrashRec: @unchecked Sendable {
             if focused != !hide { focused = !hide; focusEpoch += 1 }   // iOS: active = focused (Android: onWindowFocus)
             #endif
             epoch += 1; cand = nil; visible = !hide; last = t; focusAtLast = focused; focusEpochAtLast = focusEpoch
-            persistAt = t; marker(hide)                      // immediate: the app may be suspended or killed right after this
-            if hide { save(); persistRing() }
+            persistAt = t; marker(hide, sync: hide)          // immediate on hide: the app may be suspended or killed right after this
+            if hide { save(); persistRing(sync: true) }
             return !hide && !wasVisible
         }
         if restart {
@@ -430,17 +505,34 @@ final class CrashRec: @unchecked Sendable {
         persistRing()
     }
 
-    private func ringJSON() -> String {
+    private func ringJSON(from items: [JSONValue]) -> String {
         var k = 0
-        var s = JSONValue.object(["sid": .string(sid), "a": .array(ring.map(\.json))]).encodedString()
-        while s.utf8.count > Self.RING_MAX && k < ring.count {
+        var s = JSONValue.object(["sid": .string(sid), "a": .array(items)]).encodedString()
+        while s.utf8.count > Self.RING_MAX && k < items.count {
             k += 1
-            s = JSONValue.object(["sid": .string(sid), "a": .array(ring.dropFirst(k).map(\.json))]).encodedString()
+            s = JSONValue.object(["sid": .string(sid), "a": .array(Array(items.dropFirst(k)))]).encodedString()
         }
         return s
     }
 
-    private func persistRing() { let s = ringJSON(); ringBytes = s.utf8.count; store(Self.RKEY, s) }
+    private func ringJSON() -> String { ringJSON(from: ring.map(\.json)) }
+
+    private static let ringSerializeQueue = DispatchQueue(label: "ark.rec.ring", qos: .utility)
+
+    private func persistRing(sync: Bool = false) {
+        let items = ring.map(\.json)
+        if sync {
+            let s = ringJSON(from: items)
+            ringBytes = s.utf8.count
+            store(Self.RKEY, s)
+            return
+        }
+        let gen = RecKit.generation(Self.RKEY)   // taken with the snapshot: a later sync ring write makes this one stale
+        Self.ringSerializeQueue.async { [self] in
+            let s = ringJSON(from: items)
+            RecKit.setAsync(Self.RKEY, s, gen: gen)
+        }
+    }
 
     // MARK: errors
 
@@ -455,16 +547,29 @@ final class CrashRec: @unchecked Sendable {
     }
 
     /// An uncaught exception that is about to kill the process (iOS NSException, Android Kotlin): kept synchronously.
+    /// Uses `lock.try()` so a fatal exception raised while `lock` is already held never deadlocks the crashing thread.
     func fatal(_ message: String, stack: String) {
-        locked {
-            let x = RecBox(["type": .string("error"), "message": .string(RecKit.cut("uncaught: " + message, 500)), "file": .string(""),
-                            "line": .int(0), "col": .int(0), "stack": .string(RecKit.cut(stack, 3000)), "tab": .string(RecKit.tabNow()),
-                            "count": .int(1), "first_at": RecKit.num(nowMs()), "last_at": RecKit.num(nowMs())])
-            if incidents.count < Self.INC_MAX { incidents.append(x) }
+        let now = nowMs()
+        let entry: [String: JSONValue] = [
+            "type": .string("error"), "message": .string(RecKit.cut("uncaught: " + message, 500)), "file": .string(""),
+            "line": .int(0), "col": .int(0), "stack": .string(RecKit.cut(stack, 3000)), "tab": .string(RecKit.tabNow()),
+            "count": .int(1), "first_at": RecKit.num(now), "last_at": RecKit.num(now),
+        ]
+        if lock.try() {
+            defer { lock.unlock() }
+            if incidents.count < Self.INC_MAX { incidents.append(RecBox(entry)) }
             dirty = true
             save()
-            persistRing()
+            persistRing(sync: true)
+            return
         }
+        // Fallback when lock is already held on the crashing thread: write a standalone fatal record directly.
+        var r = base()
+        r["reasons"] = .array([.string("error")])
+        r["incidents"] = .array([.object(entry)])
+        var a = readQ()
+        a.append((key: keyFor(), body: body(r)))
+        writeQ(a)
     }
 
     /// Diagnostics of earlier runs (iOS MetricKit, Android ANR exits): their own record, queued and sent like an unclean exit.
@@ -616,11 +721,15 @@ final class CrashRec: @unchecked Sendable {
 
     // MARK: storage (own files only, OWN_MAX together)
 
-    private func marker(_ ended: Bool) {
+    private func marker(_ ended: Bool, sync: Bool = false) {
         let s = JSONValue.object(["sid": .string(sid), "v": .string(RecKit.version), "beat": RecKit.num(nowMs()),
                                   "vis": .string(visible ? "visible" : "hidden"), "ended": .bool(ended), "tab": .string(RecKit.tabNow())]).encodedString()
         markerBytes = s.utf8.count
-        store(Self.MKEY, s)
+        if sync {
+            store(Self.MKEY, s)
+        } else {
+            RecKit.setAsync(Self.MKEY, s, gen: RecKit.generation(Self.MKEY))
+        }
     }
 
     private func readQ() -> [(key: String, body: String)] {
@@ -662,7 +771,11 @@ final class CrashRec: @unchecked Sendable {
     /// mine: this run's own record may go (settle() only; start / foreground / online send earlier runs' records).
     func flush(mine: Bool) async {
         let enter: Bool = locked {
-            if busy { again = again || mine; return false }
+            if busy {
+                againPending = true
+                againMine = againMine || mine
+                return false
+            }
             busy = true
             return true
         }
@@ -695,8 +808,14 @@ final class CrashRec: @unchecked Sendable {
             }
             if !more { break }
         }
-        let rerun: Bool = locked { busy = false; let r = again; again = false; return r }
-        if rerun { await flush(mine: true) }
+        let rerun: (pending: Bool, mine: Bool) = locked {
+            busy = false
+            let r = (againPending, againMine)
+            againPending = false
+            againMine = false
+            return r
+        }
+        if rerun.pending { await flush(mine: rerun.mine) }
     }
 }
 

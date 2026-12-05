@@ -12,8 +12,9 @@ import XCTest
     static let wrongLine = "森空岛没有返回仓库数据。"
     static let noRole: JSONValue = .object(["sk": .object(["efRole": .string("")])])
 
-    /// One refresh with `table` (nil = every copy answers 404), the reading drawn by the 库存 page.
+    /// One refresh with `table` (nil = relay copy answers 404), the reading drawn by the 库存 page.
     private func page(table: String?, tokens: JSONValue? = noRole) async throws -> (InventoryStore, InventoryGame?, StockpileContent) {
+        Relay.shared.config = RelayConfig(topic: "ark-test-topic", pin: "1")
         let inv = InventoryStore()
         inv.fetchNeed = { _ in table.map { (Data($0.utf8), 200) } ?? (Data(), 404) }
         StaminaStore.shared.tokens = tokens
@@ -48,6 +49,7 @@ import XCTest
     func testErrorClearsOnNextRead() async throws {
         let saved = SharedStateGuard()
         defer { saved.restore() }
+        Relay.shared.config = RelayConfig(topic: "ark-test-topic", pin: "1")
         let inv = InventoryStore()
         StaminaStore.shared.tokens = .object([:])
         inv.fetchNeed = { _ in (Data(), 500) }

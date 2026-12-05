@@ -108,32 +108,28 @@ open class MainActivity: AppCompatActivity {
 
         AppDelegate.shared.onLaunch()
 
-        // fluency-rec's UI-commit signal for slow / inp (FluencyRec.swift header): the view tree about to be drawn, handed over
-        // only within DRAW_WATCH_MS of the last press (a gesture lasts at most 10 s). The listener stays for the activity's
-        // life: one may not be added or removed inside onDraw (ViewTreeObserver.OnDrawListener).
+        // fluency-rec's UI-commit signal for slow / inp (FluencyRec.swift header): gated by Swift's `watchingDraw`
+        // flag (turned on at touch down and off as soon as both cDown and cUp are recorded or the gesture ends),
+        // with DRAW_WATCH_MS as a hard ceiling so we never spam 120Hz JNI calls after a tap settles.
+        AppDelegate.shared.registerDrawWatch { on -> watchingDraw = on }
         window.decorView.viewTreeObserver.addOnDrawListener {
-            if (android.os.SystemClock.uptimeMillis() - lastDownAt < DRAW_WATCH_MS) AppDelegate.shared.onDraw()
+            if (watchingDraw && android.os.SystemClock.uptimeMillis() - lastDownAt < DRAW_WATCH_MS) {
+                AppDelegate.shared.onDraw()
+            }
         }
-
-        // Example of requesting permissions on startup.
-        // These must match the permissions in the AndroidManifest.xml file.
-        //let permissions = listOf(
-        //    Manifest.permission.ACCESS_COARSE_LOCATION,
-        //    Manifest.permission.ACCESS_FINE_LOCATION
-        //    Manifest.permission.CAMERA,
-        //    Manifest.permission.WRITE_EXTERNAL_STORAGE,
-        //)
-        //let requestTag = 1
-        //ActivityCompat.requestPermissions(self, permissions.toTypedArray(), requestTag)
     }
 
     /// Touch feed for crash-rec actions and the fluency lines (AppDelegate.onTouch): down / up / cancel of the primary
     /// pointer, in dp, with how late the event reached the main thread.
     private val DRAW_WATCH_MS = 11_000L
     private var lastDownAt = -DRAW_WATCH_MS
+    @Volatile private var watchingDraw = false
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) lastDownAt = android.os.SystemClock.uptimeMillis()
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            lastDownAt = android.os.SystemClock.uptimeMillis()
+            watchingDraw = true
+        }
         val phase = when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> 0
             android.view.MotionEvent.ACTION_UP -> 1
@@ -267,12 +263,13 @@ internal object AnrScan {
                     .filter { it.reason == android.app.ApplicationExitInfo.REASON_ANR && it.timestamp > seen }
                     .sortedBy { it.timestamp }
                 if (anrs.isEmpty()) return@thread
-                prefs.edit().putLong(SEEN, anrs.last().timestamp).apply()
                 for (x in anrs) {
                     val prevV = try { x.processStateSummary?.toString(Charsets.UTF_8) ?: "" } catch (_: Throwable) { "" }
                     val stack = try { mainThread(x) } catch (e: Throwable) { "trace not read: ${e}" }
                     logger.info("ANR of an earlier run at ${x.timestamp} (v ${prevV}): ${x.description}")
                     AppDelegate.shared.onPastAnr(x.timestamp.toDouble(), stack, prevV, x.description ?: "")
+                    // Advance SEEN watermark only after this ANR has been handed to CrashRec so mid-loop crashes never drop ANRs.
+                    prefs.edit().putLong(SEEN, x.timestamp).apply()
                 }
             } catch (e: Throwable) {
                 logger.warning("ANR scan failed: ${e}")

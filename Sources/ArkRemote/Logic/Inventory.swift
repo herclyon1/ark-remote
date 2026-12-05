@@ -15,11 +15,9 @@
 // early only when the inventory names an id the cache does not know.
 //
 // Not a straight port:
-// - The page fetched the relative "data/need.json" from its own origin. The app reads the copy the relay
+// - The page fetched the relative "data/need.json" from its own origin. The app reads only the copy the relay
 //   rebuilds every server day next to the phone state on COS (`Relay.needURL(topic:)`, maa-automation
-//   needtable.py, since 2026-10-14), and the old deployed copy (`needURL`, last built 09-23) only when that is
-//   not there (no topic yet, an older relay). Both reads skip the HTTP cache (the page used `no-cache` /
-//   `reload`; both end up with the server's current file).
+//   needtable.py, since 2026-10-14), skipping the HTTP cache (no silent fallback to stale deployed copies).
 // - The "森空岛没给终末地的仓库：…" message lists the first six keys of an unordered dictionary, so
 //   the order of the names may differ from the page's.
 
@@ -369,10 +367,7 @@ enum InventoryCalc {
 
     static let zonaiInventory = "/web/v1/game/endfield/calculate/user-game-data"
     static let zonaiMaterials = "/web/v1/game/endfield/calculate/material-list"
-    /// The page read "data/need.json" next to itself; this is that file on the deployed site. Since the relay
-    /// rebuilds the table itself (`relayNeedURL`), this is the fallback: it was last built 2026-09-23.
-    static let needURL = "https://herclyon1.github.io/maa/data/need.json"
-    /// The replay test's own copy of the table (scripts/replay/skland_local.py), read before the others when this key
+    /// The replay test's own copy of the table (scripts/replay/skland_local.py), read before the relay copy when this key
     /// names a loopback URL (loopbackOverride: no other host is taken). Nothing in the app writes it.
     static let needURLKey = "ark-need-url"
     static let matKey = "ark-remote-matlist"
@@ -387,6 +382,8 @@ enum InventoryCalc {
     /// When `data` was taken (ms since the epoch).
     var at: Double = 0
     var busy = false
+    /// A forced refresh asked while a read was already in flight runs right after it finishes.
+    @ObservationIgnored private var again = false
     /// need.json as read, `{built, games: [...]}`.
     var need: JSONValue?
     /// This read's need.json error, "" when the table was read (cleared at the start of each read).
@@ -405,12 +402,14 @@ enum InventoryCalc {
         return t.isEmpty ? nil : Relay.needURL(topic: t)
     }
 
-    /// inventory.js loadNeed(force): the need table, read fresh on every refresh - the relay's daily copy first, the old
-    /// deployed one when that cannot be read. The error is the last one's.
+    /// inventory.js loadNeed(): the need table, read fresh from the relay's daily copy on every refresh
+    /// (or the loopback override in replay tests). Fails honestly instead of falling back to any stale static copy.
     @discardableResult
-    func loadNeed(force: Bool = false) async throws -> JSONValue {
+    func loadNeed() async throws -> JSONValue {
+        let urls = [loopbackOverride(Self.needURLKey), relayNeedURL].compactMap({ $0 })
+        guard !urls.isEmpty else { throw AppError("还没设置信箱，需求表拿不到") }
         var last: Error = AppError("需求表拿不到")
-        for url in [loopbackOverride(Self.needURLKey), relayNeedURL, Self.needURL].compactMap({ $0 }) {
+        for url in urls {
             do {
                 let (body, status) = try await fetchNeed(url)
                 guard (200..<300).contains(status) else { throw AppError("需求表拿不到（\(status)）") }
@@ -633,22 +632,37 @@ enum InventoryCalc {
     func refresh(force: Bool = false) async -> InventoryReading? {
         let t = stamina.tokens ?? stamina.loadTokens()
         if !force, let d = data, nowMs() - at < Self.minGapMs { return d }
-        if busy { return data }
+        if busy {
+            if force { again = true }
+            return data
+        }
         busy = true
-        defer { busy = false }
         var out = InventoryReading(takenAt: clockHHMM(ms: nowMs()), games: [])
         err = ""
-        do { try await loadNeed(force: force) } catch { err = errorMessage(error) }
+        do { try await loadNeed() } catch { err = errorMessage(error) }
         if let sk = t?["sk"], sk.truthy {
             // no usable need table: the rows would carry no group and the page would blame 森空岛
             if need == nil { out.games.append(Self.needMissing(err)) }
             else if let gap = needGap() { out.games.append(Self.needLacks(gap)) }
-            else { out.games.append(await endfield(sk)) }
+            else {
+                var game = await endfield(sk)
+                if !err.isEmpty && game.error.isEmpty {
+                    let warn = "注意：本次需求表刷新失败（\(err)），以下按上次缓存表计算。"
+                    let prev = game.footnote ?? ""
+                    game.footnote = prev.isEmpty ? warn : "\(warn)\n\(prev)"
+                }
+                out.games.append(game)
+            }
         } else {
             out.games.append(InventoryGame(game: Self.gameName, gameId: Self.gameIdEndfield, error: "没配森空岛"))
         }
         data = out
         at = nowMs()
+        busy = false
+        if again {
+            again = false
+            return await refresh(force: true)
+        }
         return out
     }
 

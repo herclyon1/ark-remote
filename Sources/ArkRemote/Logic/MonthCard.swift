@@ -55,6 +55,8 @@ struct MonthCardEntry: Sendable, Equatable {
 
     /// { game: record } (monthcard.js loadLocal / saveLocal).
     var records: [String: MonthCardRecord] = [:]
+    /// Last sync error (for diagnostics / UI note instead of silently swallowing).
+    var syncError: String? = nil
     @ObservationIgnored private var resending = false
 
     init() {
@@ -62,12 +64,7 @@ struct MonthCardEntry: Sendable, Equatable {
            let o = try? JSONDecoder().decode([String: MonthCardRecord].self, from: data) {
             records = o
         }
-        // the web resends on every render of the 状态 page; the rows that run it here sit below the fold, so the first
-        // touch of the store (MonthCardReminder at the top of 状态) runs one round per launch as well
-        Task { @MainActor in
-            self.reconcile()
-            await self.resend()
-        }
+        // Network resend is triggered explicitly by AppGlue.enterForeground() rather than hidden inside init().
     }
 
     private func save() {
@@ -246,23 +243,32 @@ struct MonthCardEntry: Sendable, Equatable {
         return MonthCardEntry(last: last, left: left, local: loc != nil)
     }
 
-    /// The write entry() skips: drop the local records the relay has caught up with.
+    /// The write entry() skips: drop local records the relay has caught up with or that already expired before syncing.
     func reconcile() {
+        let today = Self.today()
         var changed = false
         for g in Self.games {
-            if let l = mine(g), caughtUp(l, Self.fromRelay(g)) { records[g] = nil; changed = true }
+            guard let l = mine(g) else { continue }
+            let lapsed = (Self.daysBetween(today, l.last) ?? -1) < 0
+            if caughtUp(l, Self.fromRelay(g)) || lapsed {
+                records[g] = nil
+                changed = true
+            }
         }
         if changed { save() }
     }
 
-    /// The machine is reachable now (live.js lastHb within its window).
+    /// The machine is reachable now (live.js lastHb within its window, using ntfy's clock).
     static var alive: Bool {
         let live = Live.shared
-        return live.alive || (live.lastHb > 0 && nowMs() - live.lastHb < live.hbWindowMs())
+        return live.alive || (live.lastHb > 0 && Relay.shared.serverNowMs() - live.lastHb < live.hbWindowMs())
     }
 
     /// The grey line under a local registration (monthcard.js syncNote()).
-    static var syncNote: String { alive ? "正在同步到游戏机" : "游戏机开机后同步" }
+    static var syncNote: String {
+        if let err = shared.syncError, !err.isEmpty { return "同步失败（\(err)），稍后重试" }
+        return alive ? "正在同步到游戏机" : "游戏机开机后同步"
+    }
 
     /// monthcard.js line(e), led by the days left as the game's page leads with them (no colon or brackets); the date in the
     /// same word order as the 月卡 page's card (「领到 10月29日」, the future form Subscriptions uses: 「Renews <date>」, MonthCardRows.swift; HIG Writing: consistent terms).
@@ -309,7 +315,11 @@ struct MonthCardEntry: Sendable, Equatable {
         // provide information … prefer finding an alternative way to communicate it within the relevant context")
         do {
             try await post(g, add: add, left: left, last: last, at: at)
+            syncError = nil
         } catch {
+            let why = Live.why(error)
+            syncError = why
+            logger.warning("monthcard register failed for \(g): \(why)")
             if let r = mine(g), r.at == at { remember(g, last: last, at: at, sentAt: 0) }
         }
     }
@@ -318,6 +328,15 @@ struct MonthCardEntry: Sendable, Equatable {
     func resend() async {
         if resending { return }
         let t = Self.today(), now = nowMs()
+        // Drop lapsed local records so expired unsynced entries do not stay pinned forever.
+        var pruned = false
+        for g in Self.games {
+            if let r = records[g], Self.isDay(r.last), (Self.daysBetween(t, r.last) ?? -1) < 0 {
+                records[g] = nil
+                pruned = true
+            }
+        }
+        if pruned { save() }
         let due = Self.games.compactMap { g -> (String, MonthCardRecord)? in
             guard let r = records[g], Self.isDay(r.last), r.sentAt <= 0 || now - r.sentAt > Self.resendMs else { return nil }
             return (g, r)
@@ -326,12 +345,16 @@ struct MonthCardEntry: Sendable, Equatable {
         resending = true
         defer { resending = false }
         for (g, r) in due {
-            guard let x = Self.daysBetween(t, r.last), x >= 0, x <= Self.maxLeft else { continue }   // lapsed, or beyond what the relay takes
+            guard let x = Self.daysBetween(t, r.last), x >= 0, x <= Self.maxLeft else { continue }
             do {
                 try await post(g, left: x, last: r.last, at: r.at)
+                syncError = nil
                 // only the record that went out: a registration made during the send is newer and keeps its own state
                 if let cur = records[g], cur.at == r.at { remember(g, last: r.last, at: r.at, sentAt: nowMs()) }
             } catch {
+                let why = Live.why(error)
+                syncError = why
+                logger.warning("monthcard resend failed for \(g): \(why)")
                 break
             }
         }

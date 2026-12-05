@@ -12,7 +12,7 @@ final class NoPollingTests: XCTestCase {
 
     /// The loop reads that are allowed: (file name, trimmed line that is the read or opens the block holding it, why).
     static let allowed: [(file: String, line: String, reason: String)] = [
-        ("Live.swift", "if !polled && nowMs() - t0 > 8000 {",
+        ("Live.swift", "if !polled && RecKit.mono() - t0 > 8000 {",
          "Live.ping's wait loop reads the mailbox and COS once per tap (polled turns true at once), not on every turn"),
         ("Live.swift", "if let self, self.foreground { self.askWatch() }",
          "Live.start's watch renewal: one watch every 8 minutes in the foreground, with at most three COS reads after it"),
@@ -89,7 +89,7 @@ final class NoPollingTests: XCTestCase {
         XCTAssertEqual(Self.loopReads(["for await _ in ticks {", "    await live.readCosHb()", "}"]), ["2 readCosHb("])
         XCTAssertEqual(Self.loopReads(["Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in", "    Task { _ = await r.cosState() }",
                                        "}"]), ["2 cosState("])
-        let ping = ["while nowMs() - t0 < 11000 && !Task.isCancelled {", "    if !polled && nowMs() - t0 > 8000 {", "        polled = true",
+        let ping = ["while RecKit.mono() - t0 < 11000 && !Task.isCancelled {", "    if !polled && RecKit.mono() - t0 > 8000 {", "        polled = true",
                     "        if let s = try? await relay.latestState(since: \"2h\") { best = s }", "    }", "}"]
         XCTAssertEqual(Self.loopReads(ping, file: "Live.swift"), [])
         XCTAssertEqual(Self.loopReads(ping, file: "Other.swift"), ["4 latestState("])

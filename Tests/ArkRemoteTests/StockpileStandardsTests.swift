@@ -27,6 +27,7 @@ import XCTest
         saved = SharedStateGuard()
         savedDefaults = Self.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
         for k in Self.keys { UserDefaults.standard.removeObject(forKey: k) }
+        Relay.shared.config = RelayConfig(topic: "ark-test-topic", pin: "1")
     }
 
     override func tearDown() async throws {

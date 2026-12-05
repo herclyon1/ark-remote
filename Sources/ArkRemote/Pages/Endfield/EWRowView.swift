@@ -127,6 +127,8 @@ struct EWRowView: View {
     @ViewBuilder private var choiceItems: some View {
         if value == .null {
             Text("未设").tag("")
+        } else if !row.choices.contains(where: { $0.value == value.key }) {
+            Text("未知：\(value.key)").tag(value.key)
         }
         ForEach(row.choices, id: \.value) { c in
             Text(c.label).tag(c.value)
@@ -237,7 +239,7 @@ struct EWRowView: View {
         case .icons:
             SheetLink {   // the 37b / 38 pick page as a sheet (SkipFixes.swift)
                 EWChoiceList(title: row.label, choices: row.choices, multi: false, icons: true,
-                             initial: [value.key], commit: { setChoice($0.first ?? "") })
+                             initial: value == .null ? [] : [value.key], commit: { setChoice($0.first ?? "") })
             } label: {
                 HStack {
                     EWRowTitle(label: row.label, hint: hint)
@@ -380,16 +382,21 @@ struct EWRowView: View {
         }
     }
 
-    /// Keeps a number a number (凝素领域 / 无音区 store an index), everything else is the option's value text.
+    /// Keeps a number a number (凝素领域 / 无音区 store an index, even if initial value was `.null`), everything else is text.
     /// "" is the 「未设」 placeholder: it is shown, never written (view.js:499 `hidden disabled`).
     private func setChoice(_ v: String) {
         if v.isEmpty { return }
-        if case .number = value, let n = Double(v), n.isFinite { set(.number(n)) } else { set(.text(v)) }
+        let isNum: Bool
+        if row.numericChoice { isNum = true }
+        else if case .number = value { isNum = true }
+        else { isNum = false }
+        if isNum, let n = Double(v), n.isFinite { set(.number(n)) } else { set(.text(v)) }
     }
 
-    /// view.js:1097: an emptied number field is null; text the machine keeps as text stays text (EWSave.masterEdit).
+    /// view.js:1097: an emptied number field is null; normalizes full-width digits (０-９) before parsing.
     private func setNumber(_ t: String) {
-        if t.isEmpty { set(.null) } else if let n = Double(t), n.isFinite { set(.number(n)) } else { set(.text(t)) }
+        let norm = normalizeNumberInput(t).trimmingCharacters(in: .whitespaces)
+        if norm.isEmpty { set(.null) } else if let n = Double(norm), n.isFinite { set(.number(n)) } else { set(.text(norm)) }
     }
 
     /// The header row's count = the machine's inputs for this path; the page passes it through choices.
@@ -399,7 +406,7 @@ struct EWRowView: View {
     private func setBox(_ text: String) {
         guard let k = row.boxKey else { return }
         var d = value.boxValues
-        d[k] = text
+        d[k] = normalizeNumberInput(text)
         set(.boxes(d))
     }
 }

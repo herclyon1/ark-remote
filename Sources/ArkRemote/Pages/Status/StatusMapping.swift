@@ -17,17 +17,13 @@ let statusProcName = [
 func statusTimeHHMM(_ s: String) -> String? {
     let p = s.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
     guard p.count == 2, (1...2).contains(p[0].count), p[1].count == 2,
-          let h = Int(p[0]), let m = Int(p[1]), h <= 23, m <= 59 else { return nil }
+          let h = Int(p[0]), let m = Int(p[1]), (0...23).contains(h), (0...59).contains(m) else { return nil }
     return "\(pad2(h)):\(p[1])"
 }
 
 /// view.js beijingToday(): yyyy-MM-dd in Asia/Shanghai.
 func statusBeijingToday() -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = TimeZone(identifier: "Asia/Shanghai")
-    f.dateFormat = "yyyy-MM-dd"
-    return f.string(from: Date())
+    formatMachineDate(Date(), format: "yyyy-MM-dd")
 }
 
 /// view.js whenFull(stamp): "MM-DD HH:MM" → 「今天 19:24 回满」 / 「明天 01:38 回满」 / 「MM-DD HH:MM 回满」.
@@ -74,9 +70,9 @@ extension StatusData {
         // view.js:323-328: a good config is kept (LS + "-config"); unreadable → the page falls back to it and says so
         if d.configUnreadable {
             d.configIsStale = statusLastGoodConfig() != nil
-        } else if record, let c = snap?["config"], let at = relay.snapAt, at != statusLastGoodAt {
+        } else if record, let at = relay.snapAt, at != statusLastGoodAt {
             statusLastGoodAt = at
-            UserDefaults.standard.set(c.encodedString(), forKey: statusLastGoodKey)
+            ArknightsBridge.saveConfig(snap: snap)
         }
 
         // device card: setStatus text split at the first 「 · 」
@@ -272,7 +268,7 @@ extension StatusData {
             ]
             // with the day when it is not today's (审查 C2)
             d.staminaSource = stamina.takenMs > 0 ? localClockWithDay(Date(timeIntervalSince1970: stamina.takenMs / 1000)) : r.takenAt
-        } else if stamina.tokens != nil || stamina.loadTokens() != nil {
+        } else if stamina.tokens != nil {
             d.stamina = []
         }
 
@@ -326,16 +322,16 @@ extension StatusData {
         // 停止一切 note for 6 hours
         if estopAt > 0, nowSec() - estopAt < 6 * 3600 {
             // view.js:379-383: this press's answer = an estop receipt stamped (Beijing "MM-DD HH:MM") at or after the press
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = TimeZone(identifier: "Asia/Shanghai")
-            f.dateFormat = "MM-dd HH:mm"
-            // the press on ntfy's clock (Relay.clockSkewMs): a phone running fast stamped it after the machine's receipt
-            let pressed = f.string(from: Date(timeIntervalSince1970: TimeInterval(estopAt) + relay.clockSkewMs / 1000))
+            let pressedTs = TimeInterval(estopAt) + relay.clockSkewMs / 1000
+            let pressed = formatMachineDate(Date(timeIntervalSince1970: pressedTs), format: "MM-dd HH:mm")
             let rc = rcs.reversed().first { r in
+                guard r["action"]?.jsString == "estop" else { return false }
+                if let ts = r["ts"]?.strictNumber { return ts >= pressedTs - 2 }
                 let at = r["at"]?.jsString ?? ""
-                // "MM-dd" has no year: a receipt in January answers a press on 12-31 (the window is 6 hours)
-                return r["action"]?.jsString == "estop" && (at >= pressed || (pressed.hasPrefix("12-") && at.hasPrefix("01-")))
+                if let d = machineDate(stamp: at) {
+                    return d.timeIntervalSince1970 >= pressedTs - 60 && d.timeIntervalSince1970 <= pressedTs + 6 * 3600 + 300
+                }
+                return at >= pressed
             }
             // 「下一趟」 here is the next run whatever the shift: the first timed row still to come today on the machine's
             // clock, else tomorrow's first (审查 B3), on the phone's clock (B4)
@@ -412,12 +408,11 @@ func statusFirstQuoted(_ text: String) -> String? {
     return nil
 }
 
-/// view.js lastGoodConfig: the last readable AUTO-MAS config, localStorage LS + "-config".
-let statusLastGoodKey = "ark-remote-cfg-config"
+/// view.js lastGoodConfig: unified with ArknightsBridge.configKey & in-memory cache.
+let statusLastGoodKey = ArknightsBridge.configKey
 @MainActor var statusLastGoodAt: Int? = nil
-func statusLastGoodConfig() -> JSONValue? {
-    guard let raw = UserDefaults.standard.string(forKey: statusLastGoodKey), let v = try? JSONValue.parse(raw), !v.isNull else { return nil }
-    return v
+@MainActor func statusLastGoodConfig() -> JSONValue? {
+    ArknightsBridge.lastGoodConfig()
 }
 
 /// schema.js BOSSES, from Logic/Schema.swift `bosses`.

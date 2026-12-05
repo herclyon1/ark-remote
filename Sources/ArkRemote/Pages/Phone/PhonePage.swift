@@ -48,7 +48,6 @@ struct PhonePage: View {
     var data: PhonePageData
     var actions: PhonePageActions = PhonePageActions()
 
-    @Environment(\.openURL) var openURL
     @State var pasteShown = false
     @State var pasteText = ""
     @State var clearShown = false
@@ -62,8 +61,6 @@ struct PhonePage: View {
     @State var linkCopied = false
     /// 粘贴免输入链接 found no link on the clipboard (the alert SetupScreen shows for the same button).
     @State var noLinkShown = false
-    /// The medicine whose 「记录服用」 sheet is up (MedicationLogSheet).
-    @State var logging: Medication? = nil
     /// A reselect of the 手机 tab at its root (ContentView.reselect, D39): scroll to the top. Read in body, so the change
     /// redraws this page (Pages/Shell/TabReselect.swift).
     private var reselect: Int { TabReselect.shared.phone }
@@ -73,8 +70,6 @@ struct PhonePage: View {
 
     /// 这台手机: the version and the diagnostics rows.
     @ViewBuilder private var thisPhoneSection: some View {
-        // 用药 is archived (owner 10-25 08:5x 「用药记录这个东西可以先归档了」: he logs medicine in Health's Medications on
-        // the iPhone now, and the course is finished). MedicationSection / MedicationStore stay in the tree, unshown.
         #if os(Android)
         Section {
             // a name and a value, no hint under them (HIG Lists: "Keep item text succinct"; P13's rows)
@@ -133,53 +128,6 @@ struct PhonePage: View {
         }
     }
 
-    #if os(iOS)
-    /// 连点: the Mac taps the game for him (ClickerPage.swift); Android has its own clicker.
-    @ViewBuilder private var clickerSection: some View {
-        Section {
-            NavigationLink(value: PhoneRoute.clicker) { Text("连点") }
-        } header: {
-            Text("玩游戏")
-        }
-    }
-    #endif
-
-    #if os(Android)
-    /// 蓝牙连点 (10-29): the Redmi as the iPhone's Bluetooth mouse (Android/app/src/main/kotlin/BtMouse.kt), so the
-    /// iPhone's clicker no longer needs the Mac. He opens it by hand before playing (owner, 10-29); it turns itself
-    /// off after 30 min without clicking.
-    @ViewBuilder private var btMouseSection: some View {
-        Section {
-            Button("蓝牙连点") {
-                if let url = URL(string: "arkremote://btmouse") { openURL(url) }
-            }
-            // 触控板 (10-29, Android/app/src/main/kotlin/Touchpad.kt): the Redmi as the iPhone's multi-finger touchpad
-            Button("触控板") {
-                if let url = URL(string: "arkremote://touchpad") { openURL(url) }
-            }
-        } header: {
-            Text("玩游戏")
-        } footer: {
-            Text("在 iPhone 上连点前点一下打开；30 分钟没在点会自己关。")
-        }
-    }
-    #endif
-
-    /// 格子测速 (10-28): the full-screen page that times finding + tapping each home-screen cell, so the most used App
-    /// goes to the quickest cell. It opens by the App's own link, arkremote://grid: Darwin/Sources/Main.swift covers
-    /// the App with it on iPhone, GridTestActivity (Android/app/src/main/kotlin/GridTest.kt) on Android.
-    @ViewBuilder private var gridTestSection: some View {
-        Section {
-            Button("格子测速") {
-                if let url = URL(string: "arkremote://grid") { openURL(url) }
-            }
-        } header: {
-            Text("桌面")
-        } footer: {
-            Text("单手拿着，量桌面每一格找到并点中要多久，用来定常用的 App 放哪一格。")
-        }
-    }
-
     /// 游戏账号: the two game keys.
     @ViewBuilder private var accountSection: some View {
         Section {
@@ -216,18 +164,12 @@ struct PhonePage: View {
         #if os(Android)
         List {
             thisPhoneSection
-            btMouseSection
-            gridTestSection
             linkSection
             accountSection
         }
         #else
         DuoColumns {
             thisPhoneSection
-            #if os(iOS)
-            clickerSection
-            #endif
-            gridTestSection
         } second: {
             linkSection
             accountSection
@@ -249,25 +191,6 @@ struct PhonePage: View {
         // ScrollView (DiagSheetBox) then kept room for a refresh control, its title cut at the sheet's top edge
         // (diagsheet frames4).
         .refreshable { await StaminaStore.shared.refresh(force: true) }
-        // a 用药 row pushes by value (PhoneRoute), so ContentView's phonePath can pop it on a reselect (D39) and push it
-        // again on a cold launch. On the List, not a Section or row (StatusPage's navigationDestination says why); outside
-        // `.refreshable`, so the medicine page does not inherit the stamina refresh
-        .navigationDestination(for: PhoneRoute.self) { route in
-            switch route {
-            case .medication(let raw):
-                MedicationPage(med: Medication(rawValue: raw) ?? .loxoprofen)
-            case .clicker:
-                #if os(iOS)
-                ClickerPage()
-                #else
-                EmptyView()
-                #endif
-            }
-        }
-        // 「记录服用」 of a 用药 row, outside `.refreshable` as the sheets below (a sheet inherits the refresh action)
-        .sheet(item: $logging) { m in
-            MedicationLogSheet(med: m) { logging = nil }
-        }
         .onDisappear { linkCopied = false }
         // 运行自检's result (PhoneDiagRows), here outside .id(reselect) so a reselect mid-run keeps it (SelfCheckRun)
         .sheet(isPresented: Binding(get: { selfCheckShown }, set: { SelfCheckRun.shared.shown = $0 })) {

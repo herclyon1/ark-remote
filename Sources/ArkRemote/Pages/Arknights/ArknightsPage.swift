@@ -247,7 +247,7 @@ struct ArknightsPage: View {
                 masterWarnings
                 ForEach(Self.awardFields.filter { data[keyPath: $0.key] != nil }) { f in
                     tagged(f.path) {
-                        ArknightsToggleRow(label: label(f.path, Self.awardName[f.path]!),
+                        ArknightsToggleRow(label: label(f.path, Self.awardName[f.path] ?? f.path),
                                            isOn: binding(f.key, default: false))
                     }
                 }
@@ -278,9 +278,9 @@ struct ArknightsPage: View {
                 Text("周常")
             } footer: {
                 // one row: the hint goes to the footer without the 「剿灭：」 prefix (view.js:989)
-                // annihilation.py:56-65 counts the week from Monday 04:00 Beijing = 05:00 Tokyo (审查 B4)
+                // annihilation.py:56-65 counts the week from Monday 04:00 Beijing; shown on this phone's clock.
                 // says what stops (剿灭 only, not 作战)
-                Text("本周剿灭打满后，这周不再打剿灭；下周一 05:00（东京时间）起重新打。")
+                Text("本周剿灭打满后，这周不再打剿灭；下周一 \(phoneHHMM(fromMachine: "04:00")) 起重新打。")
             }
         }
     }
@@ -406,7 +406,10 @@ struct ArknightsStepperRow: View {
     static let range = 1...99
 
     var body: some View {
-        Stepper(value: Binding(get: { Int(text) ?? 0 }, set: { text = String($0) }), in: Self.range) {
+        Stepper(value: Binding(get: {
+            let n = Int(text) ?? Self.range.lowerBound
+            return min(Self.range.upperBound, max(Self.range.lowerBound, n))
+        }, set: { text = String($0) }), in: Self.range) {
             LabeledContent {
                 Text(verbatim: text.isEmpty ? ArknightsTextRow.unset : text).foregroundStyle(.secondary)
             } label: {

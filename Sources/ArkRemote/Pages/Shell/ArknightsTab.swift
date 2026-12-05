@@ -102,10 +102,7 @@ struct ArknightsTab: View {
     }
 
     private func reload() async {
-        refresh()
-        if let s = try? await Relay.shared.latestState() {
-            Relay.shared.adopt(s)
-        }
+        // Reuse snapshot managed by Live / AppGlue / StatusTab instead of firing latestState() on every tab switch.
         refresh()
     }
 

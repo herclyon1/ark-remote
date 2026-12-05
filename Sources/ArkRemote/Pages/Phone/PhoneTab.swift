@@ -125,7 +125,7 @@ enum PhoneLink {
     @discardableResult
     @MainActor static func open(_ url: URL) -> Bool {
         var took = false
-        if let frag = url.fragment, let re = try? Regex("[#&]?k=([A-Za-z0-9_-]+)"),
+        if let frag = url.fragment, let re = try? Regex("(?:^|[#&])k=([A-Za-z0-9_-]+)"),
            let m = frag.firstMatch(of: re), m.output.count > 1, let sub = m.output[1].substring,
            let j = try? StaminaStore.decodeB64(String(sub)),
            let t = j["t"]?.string, !t.isEmpty, let p = j["p"].map({ $0.string ?? jsStr($0) }), !p.isEmpty {

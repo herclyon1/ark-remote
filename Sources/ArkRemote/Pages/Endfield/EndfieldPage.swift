@@ -10,8 +10,6 @@ struct EndfieldPageData {
     var lastGoodMaster: EWMaster? = nil
     /// path -> the small lines under that row (EWRowTag).
     var tags: [String: EWRowTag] = [:]
-
-    static let sample = EndfieldPageData(master: .endfieldSample)
 }
 
 struct EndfieldPage: View {

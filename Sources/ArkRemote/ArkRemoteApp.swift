@@ -46,16 +46,6 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
 
     /* SKIP @bridge */public func onLaunch() {
         logger.debug("onLaunch")
-        #if os(iOS)
-        // the 老板键 picture into Notification Center (BossNotice) at launch too: SwiftUI reports no scene phase change
-        // for the first activation, so onResume does not run on a cold start
-        BossNotice.install()
-        Task { await ClickerNotice.ask(); await BossNotice.post() }
-        // the 老板键 window (BossPiP) on a cold start too, once the window is up
-        Task { @MainActor in
-            BossPiP.shared.startAfterLaunch()
-        }
-        #endif
     }
 
     /* SKIP @bridge */public func onResume() {
@@ -64,13 +54,6 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         CrashRec.shared.shown()
         #if !os(Android) && canImport(UIKit)
         Task { @MainActor in TouchProbe.install() }
-        #endif
-        #if os(iOS)
-        // the 老板键 picture back on top of Notification Center (BossNotice); asks for notifications the first time
-        Task { await ClickerNotice.ask(); await BossNotice.post() }
-        // the 老板键 window (BossPiP): Picture in Picture can only start while the App is in front; it then stays,
-        // 0.1 pt tall, behind the game
-        Task { @MainActor in BossPiP.shared.start() }
         #endif
     }
 
@@ -127,7 +110,12 @@ let logger: Logger = Logger(subsystem: "com.herclyon.arkremote", category: "ArkR
         }
     }
 
-    /// The activity's view tree is about to be drawn (Main.kt OnDrawListener, within 11 s of a press): fluency-rec's
+    /// Main.kt registers a boolean gate for OnDrawListener so Swift stops 120Hz JNI callbacks as soon as a gesture commits.
+    /* SKIP @bridge */public func registerDrawWatch(set: @escaping (Bool) -> Void) {
+        FluencyRec.onWatchCommitChanged = set
+    }
+
+    /// The activity's view tree is about to be drawn (Main.kt OnDrawListener): fluency-rec's
     /// UI-commit signal for slow / inp. On the main thread.
     /* SKIP @bridge */public func onDraw() {
         FluencyRec.shared.commit(ts: RecKit.mono())

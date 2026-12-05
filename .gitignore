@@ -16,3 +16,5 @@ Android/keystore.properties
 local.properties
 Android/local.properties
 Darwin/LocalSecrets.xcconfig
+
+Android/build/

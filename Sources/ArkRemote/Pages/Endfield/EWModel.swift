@@ -179,6 +179,8 @@ struct EWFieldSpec: Sendable {
     var hint: String? = nil
     var readOnly = false
     var choices: [EWChoice]? = nil
+    /// Choices whose wire values are JSON numbers (e.g. 凝素领域 / 无音区 index), even when the current value is `.null`.
+    var numericChoice = false
     /// icons fields: the two set names behind each choice, shown as "A ＋ B".
     var iconNames: [String: [String]]? = nil
 }
@@ -212,25 +214,27 @@ struct EWRow: Identifiable, Sendable {
     var label: String
     var hint: String?
     var choices: [EWChoice] = []
+    var numericChoice = false
     var boxKey: String? = nil
 }
 
-/// The products after an option name (schema.js YIELDS / yieldLabel; user 09-25 15:19).
-let ewYields: [String: [String: String]] = [
-    "ProtocolSpace/ProtocolSpaceTab": [
-        "OperatorProgression": "作战记录、协议圆盘、折金票、协议棱柱",
-        "WeaponProgression": "武器检查、强固模具",
-        "CrisisDrills": "五种高阶素材",
-    ],
-    "ProtocolSpace/OperatorProgression": [
-        "OperatorEXP": "作战记录 / 认知载体",
-        "Promotions": "协议圆盘 / 协议圆盘组",
-        "SkillUp": "协议棱柱 / 协议棱柱组",
-    ],
-    "ProtocolSpace/WeaponProgression": [
-        "WeaponTune": "强固模具 / 重型强固模具",
-    ],
-]
+/// Shared full-width digit normalization (０-９ → 0-9, ． → .) for Chinese/Japanese keyboards.
+func normalizeNumberInput(_ s: String) -> String {
+    var out = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        if (0xFF10...0xFF19).contains(u.value), let ascii = Unicode.Scalar(u.value - 0xFEE0) {
+            out.append(ascii)
+        } else if u.value == 0xFF0E {
+            out.append(".")
+        } else {
+            out.append(u)
+        }
+    }
+    return String(out)
+}
+
+/// The products after an option name — single source of truth from Logic/Schema.swift `yields`.
+let ewYields: [String: [String: String]] = yields
 
 func ewYieldLabel(_ path: String, _ label: String, _ value: String) -> String {
     guard let y = ewYields[path]?[value], !label.contains("（") else { return label }
@@ -336,7 +340,7 @@ func ewRows(_ g: EWGroupSpec, _ m: EWMaster, values: [String: EWValue], hidden: 
         guard values[f.path] != nil || m.readonly[f.path] != nil else { continue }   // not on the machine: not drawn
         let live = f.choices ?? (m.options[f.path] ?? []).map { EWChoice(ewYieldLabel(f.path, $0.label, $0.value), $0.value) }
         let label = ewLabel(f, m)
-        var row = EWRow(id: f.path, kind: .text, path: f.path, label: label, hint: f.hint, choices: live)
+        var row = EWRow(id: f.path, kind: .text, path: f.path, label: label, hint: f.hint, choices: live, numericChoice: f.numericChoice)
         if f.readOnly {
             row.kind = .readOnly
         } else if f.type == .bool {

@@ -52,9 +52,6 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
 
     /// 「已派：现在跑一趟 · 14:02」.
     static func line(_ n: Note) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return "\(n.text) · \(f.string(from: Date(timeIntervalSince1970: Double(n.at))))"
+        "\(n.text) · \(formatLocalDate(Date(timeIntervalSince1970: Double(n.at)), format: "HH:mm"))"
     }
 }

@@ -198,27 +198,29 @@ enum EWSave {
                                                   from: e.from, to: e.to, sentAt: sentAt))
             } catch { failed = error; break }
         }
-        for k in ordered(edits) {
-            guard let e = edits[k], e.src == "relay", let raw = e.body else { continue }
-            // a skip's day is the Beijing day it goes out on, as the review just said 「今天不跑」: stamped when the switch
-            // was flipped, one flipped at 23:59 and saved at 00:01 carried yesterday and the relay refused it (edge audit 17,
-            // 审查 B10)
-            let body = Pending.skipDayNow(raw)
-            do {
-                let sentAt = nowSec()   // before the POST, as above (R7-01)
-                try await relay.send(body)
-                sent += 1
-                left[k] = nil
-                Pending.shared.add(k, PendingEdit(label: e.label, src: "relay", to: e.to, sentAt: sentAt, body: body))
-            } catch { if failed == nil { failed = error } }
+        if failed == nil {
+            for k in ordered(edits) {
+                guard let e = edits[k], e.src == "relay", let raw = e.body else { continue }
+                // a skip's day is the Beijing day it goes out on, as the review just said 「今天不跑」: stamped when the switch
+                // was flipped, one flipped at 23:59 and saved at 00:01 carried yesterday and the relay refused it (edge audit 17,
+                // 审查 B10)
+                let body = Pending.skipDayNow(raw)
+                do {
+                    let sentAt = nowSec()   // before the POST, as above (R7-01)
+                    try await relay.send(body)
+                    sent += 1
+                    left[k] = nil
+                    Pending.shared.add(k, PendingEdit(label: e.label, src: "relay", to: e.to, sentAt: sentAt, body: body))
+                } catch { failed = error; break }
+            }
         }
         // 周本 has one editable item, sent as weekly_boss (view.js:2984-2998). It gets the same receipt as the switches
         // (user 09-29 13:39: after saving, the number box showed neither 「已寄出」 nor the new number): Pending keeps the
         // body for 「再发一次」 and `to` for the check against snap.relay 周常.周本.第几个周本 (view.js:576).
         let wb = ordered(edits).filter { edits[$0]?.src == "wb" }
-        if let lastKey = wb.last, let last = edits[lastKey] {
+        if failed == nil, let lastKey = wb.last, let last = edits[lastKey] {
             do {
-                let n = Int(last.to.number ?? 1)   // view.js: Number(...) || 1
+                let n = safeInt(last.to.strictNumber) ?? 1   // view.js: Number(...) || 1
                 let idx = n == 0 ? 1 : n
                 let body: JSONValue = .object(["action": .string("weekly_boss"), "index": .int(idx)])
                 let sentAt = nowSec()   // before the POST, as above (R7-01)
@@ -230,7 +232,7 @@ enum EWSave {
                     Pending.shared.add(k, PendingEdit(label: w.label, src: "wb", from: w.from, to: .int(idx), sentAt: sentAt,
                                                       body: body))
                 }
-            } catch { if failed == nil { failed = error } }
+            } catch { failed = error }
         }
         // view.js:3005-3012: a failure is an alert 「有改动没发出去」 with one 「好」 (EWSaveBar shows it). A full success has no
         // message of its own (the web's toast 「已寄出 N 项」): every sent change is in Pending now, so the line under the

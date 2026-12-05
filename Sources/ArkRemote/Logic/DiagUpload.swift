@@ -30,9 +30,9 @@ enum DiagUpload {
     }
 
     /// PUT `data` as `<bucket>/<name>`; `name` is the whole object key, `diag/...` included.
-    /// true = landed (2xx) or already there (409); false = offline / refused / anything else.
-    static func put(name: String, data: Data) async -> Bool {
-        guard let url = URL(string: bucket + "/" + name) else { return false }
+    /// Returns `(true, nil)` on 2xx or idempotent 409; `(false, reason)` with the HTTP status / network reason otherwise.
+    static func putWithReason(name: String, data: Data) async -> (ok: Bool, reason: String?) {
+        guard let url = URL(string: bucket + "/" + name) else { return (false, "上传地址无效") }
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -46,16 +46,26 @@ enum DiagUpload {
         defer { Task { @MainActor in bg.end() } }
         #endif
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)   // the same call as Net.swift httpFetch (corelibs has it)
-            guard let h = resp as? HTTPURLResponse else { return false }
+            let (respData, resp) = try await URLSession.shared.data(for: req)   // the same call as Net.swift httpFetch (corelibs has it)
+            guard let h = resp as? HTTPURLResponse else { return (false, "响应异常") }
             let ok = (200..<300).contains(h.statusCode)
-                || (h.statusCode == 409 && Relay.isCosDuplicateConflict(data))
-            if !ok { logger.info("diag upload: \(h.statusCode) for \(name)") }
-            return ok
+                || (h.statusCode == 409 && Relay.isCosDuplicateConflict(respData))
+            if !ok {
+                logger.info("diag upload: \(h.statusCode) for \(name)")
+                return (false, "HTTP \(h.statusCode)")
+            }
+            return (true, nil)
         } catch {
+            let reason = Live.why(error)
             logger.info("diag upload: \(error.localizedDescription)")
-            return false
+            return (false, reason)
         }
+    }
+
+    /// PUT `data` as `<bucket>/<name>`; `name` is the whole object key, `diag/...` included.
+    /// true = landed (2xx) or already there (409); false = offline / refused / anything else.
+    static func put(name: String, data: Data) async -> Bool {
+        await putWithReason(name: name, data: data).ok
     }
 }
 

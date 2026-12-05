@@ -3,9 +3,14 @@
 // Same shape as snap.master["OK-WW"] in the relay's status packet, so the real feed decodes the same way.
 
 import Foundation
+@testable import ArkRemote
 
 extension EWMaster {
     static let wuwaSample: EWMaster = EWMaster(jsonString: wuwaSampleJSON) ?? EWMaster()
+}
+
+extension WuwaPageData {
+    static let sample = WuwaPageData(master: .wuwaSample)
 }
 
 private let wuwaSampleJSON = #"""

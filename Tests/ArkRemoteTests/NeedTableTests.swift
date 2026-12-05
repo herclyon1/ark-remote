@@ -1,13 +1,11 @@
 import XCTest
 @testable import ArkRemote
 
-/// The 库存 page's need table stayed at the newest six-star of 09-23: it was only rebuilt when someone ran a script on
-/// the Mac. The relay now rebuilds it every server day and puts it next to the phone state on COS (maa-automation
-/// relay/ark_relay/features/needtable/needtable.py); the App reads that copy first, the old deployed one only when it
-/// cannot, and the footer says on which day the table was built.
+/// The relay rebuilds the 库存 page's need table every server day and puts it next to the phone state on COS
+/// (maa-automation relay/ark_relay/features/needtable/needtable.py); the App reads only that copy (failing honestly
+/// when unavailable, with no silent fallback to stale static tables), and the footer says on which day it was built.
 @MainActor final class NeedTableTests: XCTestCase {
     private let table = #"{"built": "2026-10-14 03:36 UTC+8", "games": [{"gameId": "endfield", "rows": []}]}"#
-    private let old = #"{"built": "2026-09-23 09:26 JST", "games": [{"gameId": "endfield", "rows": []}]}"#
 
     /// The relay's key: `state/` + the state's 32 hex + `.need.json`; the same hex is pinned in the relay's
     /// tests/test_needtable_publish.py for "ark-test-topic".
@@ -31,25 +29,28 @@ import XCTest
         XCTAssertEqual(j["built"]?.string, "2026-10-14 03:36 UTC+8")
     }
 
-    /// No copy on COS yet (an older relay: 404): the old deployed table, as before.
-    func testFallsBackToTheDeployedCopy() async throws {
+    /// No copy on COS (404): report the error honestly instead of silently falling back to an outdated table.
+    func testRelayCopyMissingDoesNotFallback() async {
         let saved = SharedStateGuard()
         defer { saved.restore() }
         Relay.shared.config = RelayConfig(topic: "ark-test-topic", pin: "1")
         let store = InventoryStore()
         var asked: [String] = []
-        let body = old
         store.fetchNeed = { url in
             asked.append(url)
-            return url == InventoryStore.needURL ? (Data(body.utf8), 200) : (Data("<Error/>".utf8), 404)
+            return (Data("<Error/>".utf8), 404)
         }
-        let j = try await store.loadNeed()
-        XCTAssertEqual(asked, [Relay.needURL(topic: "ark-test-topic"), InventoryStore.needURL])
-        XCTAssertEqual(j["built"]?.string, "2026-09-23 09:26 JST")
+        do {
+            _ = try await store.loadNeed()
+            XCTFail("no stale fallback table should be loaded")
+        } catch {
+            XCTAssertEqual(errorMessage(error), "需求表拿不到（404）")
+        }
+        XCTAssertEqual(asked, [Relay.needURL(topic: "ark-test-topic")])
     }
 
-    /// No topic set up: only the deployed copy; both failing reports the last error.
-    func testNoTopicAndBothFailing() async {
+    /// No topic set up: fail honestly without requesting any static fallback URL.
+    func testNoTopicFailsWithoutFallback() async {
         let saved = SharedStateGuard()
         defer { saved.restore() }
         Relay.shared.config = nil
@@ -60,9 +61,9 @@ import XCTest
             _ = try await store.loadNeed()
             XCTFail("no table should have been read")
         } catch {
-            XCTAssertEqual(errorMessage(error), "需求表拿不到（503）")
+            XCTAssertEqual(errorMessage(error), "还没设置信箱，需求表拿不到")
         }
-        XCTAssertEqual(asked, [InventoryStore.needURL])
+        XCTAssertEqual(asked, [])
     }
 
     /// The footer says on which day the table was built, in both stamp formats; nothing without a date.

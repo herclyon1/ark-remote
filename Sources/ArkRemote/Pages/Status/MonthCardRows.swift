@@ -55,18 +55,15 @@ struct MonthCardRows: View {
                             Text(MonthCardStore.syncNote).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    // monthcard.js section() runs on every render: drop the records the relay caught up with, resend the
-                    // unsynced ones. Here: on show, on each newer state, on a change of the local records, and when the
-                    // machine comes up. On the rows, not the Section: skip-ui's List finds its sections by type, so a
-                    // modifier around the Section is not safe; the three rows share one run (resend() guards re-entry).
-                    .task(id: syncKey) {
-                        store.reconcile()
-                        await store.resend()
-                    }
                 }
             }
         } header: {
+            // One .task per MonthCardRows section (on header, not inside the 3-row ForEach and not wrapping Section).
             Text("月卡")
+                .task(id: syncKey) {
+                    store.reconcile()
+                    await store.resend()
+                }
         }
     }
 

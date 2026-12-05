@@ -514,11 +514,13 @@ public final class TopBarReselect {
     private static let counts = [mutableIntStateOf(0), mutableIntStateOf(0), mutableIntStateOf(0), mutableIntStateOf(0), mutableIntStateOf(0)]
 
     public static func bump(_ tab: Int) {
+        guard tab >= 0 && tab < counts.count else { return }
         counts[tab].intValue += 1
     }
 
     /// Read in a composable: the reader recomposes on a bump.
     public static func value(_ tab: Int) -> Int {
+        guard tab >= 0 && tab < counts.count else { return 0 }
         return counts[tab].intValue
     }
 }

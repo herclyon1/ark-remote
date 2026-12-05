@@ -24,11 +24,15 @@ extension EWMaster {
     /// (only a cached one from before the first adopt) is decoded every time, as before.
     @MainActor static func live(_ game: String) -> EWMaster {
         let snap = Relay.shared.snap
-        guard let at = snap?["at"]?.number else { return from(snap: snap, game: game) }
+        guard let at = snap?["at"]?.strictNumber else { return from(snap: snap, game: game) }
         if let c = liveCache[game], c.at == at { return c.master }
         let m = from(snap: snap, game: game)
         liveCache[game] = (at, m)
         return m
+    }
+
+    @MainActor static func clearCache() {
+        liveCache.removeAll()
     }
 }
 
@@ -195,7 +199,7 @@ enum EWLastGood {
         guard let v = snap?["master"]?[game], v["values"]?.object?.isEmpty == false else { return }
         // the same snapshot again (each tab's .task and onChange(of: snapAt) call this): already stored as is.
         // snap.at names one snapshot (Net.swift:307-310); a snap without one is stored every time, as before
-        let at = snap?["at"]?.number
+        let at = snap?["at"]?.strictNumber
         if let at, savedAt[game] == at { return }
         var a = all()
         a[game] = v
@@ -203,6 +207,23 @@ enum EWLastGood {
         stored = a
         decoded[game] = nil   // the next load decodes the copy just stored
         if let at { savedAt[game] = at }
+    }
+
+    @MainActor static func clear() {
+        stored = nil
+        decoded.removeAll()
+        savedAt.removeAll()
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+/// Single entry point to wipe all cached machine configs when switching to a different mailbox/machine.
+enum LastGoodStore {
+    @MainActor static func clearAll() {
+        EWLastGood.clear()
+        EWMaster.clearCache()
+        ArknightsBridge.clearConfigCache()
+        statusLastGoodAt = nil
     }
 }
 
@@ -252,7 +273,7 @@ struct EndfieldStockpilePage: View {
                             picked = k
                             Task {
                                 await Stockpile.shared.pick(k)
-                                picked = nil
+                                if picked == k { picked = nil }
                             }
                         })) {
                             ForEach(top.choices) { c in Text(c.title).tag(c.id) }

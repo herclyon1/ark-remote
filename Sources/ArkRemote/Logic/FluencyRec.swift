@@ -103,13 +103,19 @@ final class TouchProbe: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     /// The UI-commit signal for slow / inp (header): a passive UIUpdateLink on the window, its action after each
-    /// update's CATransaction commit. Kept here for the app's life, one per window that got a probe.
-    private static var links: [AnyObject] = []
+    /// update's CATransaction commit. Tracked weakly by window so destroyed windows are pruned instead of leaked.
+    private struct WeakWindowLink {
+        weak var window: UIWindow?
+        let link: AnyObject
+    }
+    private static var links: [WeakWindowLink] = []
     @available(iOS 18.0, *) private static func addCommitLink(_ w: UIWindow) {
+        links.removeAll { $0.window == nil }
+        guard !links.contains(where: { $0.window === w }) else { return }
         let l = UIUpdateLink(view: w)
         l.addAction(to: .afterCATransactionCommit) { _, _ in FluencyRec.shared.commit(ts: RecKit.mono()) }
         l.isEnabled = true
-        links.append(l)
+        links.append(WeakWindowLink(window: w, link: l))
         FluencyRec.commitSrc = "link"
     }
 
@@ -222,11 +228,17 @@ final class FluencyRec: @unchecked Sendable {
     }
     private struct Line { let pn: Double; let at: Double; let x: Double; let y: Double; let kind: String; let bad: [String]; var o: [String: JSONValue] }
 
+    /// Android Main.kt OnDrawListener gate: Swift turns draw-watching on at touch down and off as soon as both
+    /// cDown and cUp are captured or the gesture finishes, eliminating ~120Hz idle JNI traffic.
+    nonisolated(unsafe) static var onWatchCommitChanged: ((Bool) -> Void)?
+
     private var started = false
     private var g: Gesture?
     private var lines: [Line] = []
     private var errs: [(n: Int, m: String)] = []
     private var errN = 0
+    private var seenFiCache: [String]? = nil
+    private var watchingCommit = false
     private var seq = 0, sentUpTo = -Double.infinity, pending = false, sendDue = false, busy = false, again = 0
     private(set) var sent = 0, failed = 0, capped = 0
     private(set) var lastKey: String?, lastErr: String?
@@ -267,39 +279,52 @@ final class FluencyRec: @unchecked Sendable {
 
     // MARK: one gesture
 
+    private func updateWatchCommit(_ want: Bool) -> Bool? {
+        guard watchingCommit != want else { return nil }
+        watchingCommit = want
+        return want
+    }
+
     func start(x: Double, y: Double, waitMs: Double) {
-        locked {
+        let watchChange: Bool? = locked {
             if g != nil { finish(settled: false, hidden: false) }
             let t = RecKit.mono()
             g = Gesture(at: nowMs() - waitMs, pn: t - waitMs, x: x, y: y, wait: waitMs.rounded(), tab: RecKit.tabNow(), errs0: errN)
             g!.src = Self.commitSrc
             g!.handled = t
+            return updateWatchCommit(g!.src != nil)
         }
+        if let watchChange { Self.onWatchCommitChanged?(watchChange) }
     }
 
     func lift(moved: Bool, waitMs: Double) {
-        locked {
-            guard g != nil, g!.down else { return }
+        let watchChange: Bool? = locked {
+            guard g != nil, g!.down else { return nil }
             g!.down = false
             g!.up = RecKit.mono() - max(0, waitMs)
             g!.moved = moved
+            return updateWatchCommit(g!.src != nil && g!.cUp == 0)
         }
+        if let watchChange { Self.onWatchCommitChanged?(watchChange) }
     }
 
     /// The UI was committed (iOS: UIUpdateLink after the CATransaction commit; Android: the view tree about to be drawn),
     /// ts = now on the monotonic clock. On the main thread; does nothing without an open gesture.
     func commit(ts: Double) {
-        locked {
-            guard g != nil, g!.src != nil else { return }
+        let watchChange: Bool? = locked {
+            guard g != nil, g!.src != nil else { return updateWatchCommit(false) }
             if g!.cDown == 0 && ts >= g!.handled { g!.cDown = ts }
             if g!.cUp == 0 && !g!.down && ts >= g!.up { g!.cUp = ts }
+            let stillNeed = g!.cDown == 0 || g!.down || g!.cUp == 0
+            return updateWatchCommit(stillNeed)
         }
+        if let watchChange { Self.onWatchCommitChanged?(watchChange) }
     }
 
     /// One frame (ts = the frame's time on the monotonic clock, ms). false = no gesture left to time: stop the clock.
     func frame(ts: Double) -> Bool {
-        locked {
-            guard var G = g else { return false }
+        let res: (cont: Bool, watchChange: Bool?) = locked {
+            guard var G = g else { return (false, updateWatchCommit(false)) }
             if G.prev > 0 { G.fi.append([((ts - G.prev) * 10).rounded() / 10, (G.prev - G.pn).rounded()]) }
             else { G.fi.append([max(0, ((ts - G.pn) * 10).rounded() / 10), 0]) }   // fi[0] = the press → the first frame
             G.prev = ts
@@ -308,13 +333,15 @@ final class FluencyRec: @unchecked Sendable {
             let quiet = !G.down && now - G.up > Self.SETTLE_MS
             // a main thread held up past SETTLE_MS after the lift gives this frame first and the commit after it, in the same
             // update (UIUpdateActionPhase: CADisplayLink dispatch, then the CATransaction commit): wait one frame more for it
-            if quiet && G.src != nil && G.cUp == 0 && !G.waited && now - G.pn <= Self.HARD_MS { g!.waited = true; return true }
+            if quiet && G.src != nil && G.cUp == 0 && !G.waited && now - G.pn <= Self.HARD_MS { g!.waited = true; return (true, nil) }
             if quiet || now - G.pn > Self.HARD_MS {
                 finish(settled: true, hidden: false)
-                return g != nil
+                return (g != nil, updateWatchCommit(g != nil))
             }
-            return true
+            return (true, nil)
         }
+        if let wc = res.watchChange { Self.onWatchCommitChanged?(wc) }
+        return res.cont
     }
 
     private func rage(_ kind: String, _ x: Double, _ y: Double, _ at: Double) -> Bool {
@@ -334,12 +361,9 @@ final class FluencyRec: @unchecked Sendable {
         let n50 = ms.filter { $0 >= 50 }.count, n100 = ms.filter { $0 > 100 }.count, run25 = Self.runOver(ms, Self.CHOPPY_MS)
         let big = G.fi.sorted { $0[0] > $1[0] }.prefix(5).filter { $0[0] >= 34 }.map { JSONValue.array([.double($0[0]), .double($0[1])]) }
         let e = errs.filter { $0.n > G.errs0 }.prefix(5).map(\.m)
-        let glass = ""
         var bad: [String] = []
         if !e.isEmpty { bad.append("err") }
         if n100 > 0 { bad.append("long") }
-        if !glass.isEmpty && n50 > 0 { bad.append("jank") }
-        if !glass.isEmpty && run25 >= Self.CHOPPY_N { bad.append("choppy") }
         if G.wait > 100 { bad.append("wait") }
         let press: Double? = G.up > 0 ? G.up - G.pn : nil
         let first: Double? = G.cUp > 0 ? G.cUp - G.pn : nil
@@ -351,24 +375,27 @@ final class FluencyRec: @unchecked Sendable {
         let pn0 = RecKit.t0
         var o: [String: JSONValue] = [
             "at": RecKit.num(G.at), "pn": RecKit.num(G.pn - pn0), "v": .string(RecKit.version), "ctl": .string(""), "id": .int(0), "kind": .string(kind),
-            "watched": RecKit.num(tEnd - G.pn), "glass": .string(glass), "tab": .string(G.tab), "wait": RecKit.num(G.wait),
+            "watched": RecKit.num(tEnd - G.pn), "tab": .string(G.tab), "wait": RecKit.num(G.wait),
             "press": G.up > 0 ? RecKit.num(G.up - G.pn) : .null, "first": first.map { RecKit.num($0) } ?? .null,
-            "react": react.map { RecKit.num($0) } ?? .null, "near": .null,
-            "was_on": .bool(false), "disabled": .bool(false), "scene": .null,
+            "react": react.map { RecKit.num($0) } ?? .null,
             "nf": .int(ms.count), "max": ms.isEmpty ? .null : RecKit.num(ms.max()!), "n50": .int(n50), "n100": .int(n100), "run25": .int(run25),
             "big": .array(Array(big)), "span": RecKit.num(max((G.up > 0 ? G.up : tEnd) - G.pn, 0)), "settled": .bool(settled),
-            "bad": .array(bad.map { .string($0) }), "draws": .null, "dfr": .null, "d_rate": .null, "wa": .null,
+            "bad": .array(bad.map { .string($0) }),
             "x": RecKit.num(G.x), "y": RecKit.num(G.y), "clock": .string(Self.clock), "commit": G.src.map { .string($0) } ?? .null,
         ]
         if let d = etDur { o["et"] = .object(["name": .string("pointerdown"), "dur": RecKit.num(d), "delay": RecKit.num(G.wait), "proc": .null]) }
         if !e.isEmpty { o["err"] = .array(e.map { .string($0) }) }
         if !bad.isEmpty {                                    // frames ride along only the first time for version × rule × control (K12)
-            var seen = (RecKit.parse(RecKit.get(Self.SKEY))?.array ?? []).compactMap(\.string)
+            var seen = seenFiCache ?? (RecKit.parse(RecKit.get(Self.SKEY))?.array ?? []).compactMap(\.string)
             let fresh = bad.map { RecKit.version + "|" + $0 + "|" }.filter { !seen.contains($0) }
             if !fresh.isEmpty {
                 o["fi"] = .array(ms.prefix(Self.FI_MAX).map { .double($0) })
                 seen.append(contentsOf: fresh)
-                RecKit.set(Self.SKEY, JSONValue.array(seen.suffix(200).map { .string($0) }).encodedString())
+                let trimmed = Array(seen.suffix(200))
+                seenFiCache = trimmed
+                RecKit.setAsync(Self.SKEY, JSONValue.array(trimmed.map { .string($0) }).encodedString())
+            } else {
+                seenFiCache = seen
             }
             pending = true
             if !sendDue {                                    // hits within SEND_MS of the first go as one upload
@@ -386,11 +413,12 @@ final class FluencyRec: @unchecked Sendable {
     // MARK: background (ArkRemoteAppDelegate onPause)
 
     func hidden() {
-        let send: Bool = locked {
+        let res: (send: Bool, watchChange: Bool?) = locked {
             if g != nil { finish(settled: false, hidden: true) }
-            return pending
+            return (pending, updateWatchCommit(false))
         }
-        if send { Task.detached { await FluencyRec.shared.flush(background: true) } }
+        if let wc = res.watchChange { Self.onWatchCommitChanged?(wc) }
+        if res.send { Task.detached { await FluencyRec.shared.flush(background: true) } }
     }
 
     // MARK: storage (own files only) and sending

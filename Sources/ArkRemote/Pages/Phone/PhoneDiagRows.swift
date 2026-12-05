@@ -16,15 +16,15 @@ let phoneDiagHint = "开着时记下这台手机收发消息、网络通断和�
 struct PhoneDiagRows: View {
     var appVersion: String
 
-    @State var diagOn = DiagLog.shared.enabled
     /// 「清空诊断记录」 asks first: right under 「分享诊断记录」, one stray tap wiped the record that was to be sent (edge audit 40).
     @State var clearAsk = false
 
     var body: some View {
+        // Bind directly to DiagUI.shared.on so the toggle never drifts out of sync with DiagLog / DiagUI.
+        let diagOn = DiagUI.shared.on
         // the count is observed so the row below is redrawn after each new event
         let count = DiagCounter.shared.count >= 0 ? DiagLog.shared.count : 0
-        Toggle(isOn: Binding(get: { diagOn }, set: { v in
-            diagOn = v
+        Toggle(isOn: Binding(get: { DiagUI.shared.on }, set: { v in
             DiagLog.shared.setEnabled(v)
             if v { DiagWatch.start() }
         })) {

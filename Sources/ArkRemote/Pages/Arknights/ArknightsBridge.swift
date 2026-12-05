@@ -215,21 +215,44 @@ struct ArknightsBridge {
     /// The web's key for the last readable config (view.js:7 LS + "-config", view.js:127, 314).
     static let configKey = "ark-remote-cfg-config"
 
+    /// In-memory cache of the last readable snap.config so ArknightsTab/StatusMapping do not re-parse JSON on every redraw.
+    @MainActor private static var cachedConfigLoaded = false
+    @MainActor private static var cachedConfig: JSONValue? = nil
+    @MainActor private static var cachedConfigRaw: String? = nil
+
     /// The last readable snap.config (view.js:127).
-    static func lastGoodConfig() -> JSONValue? {
-        guard let raw = UserDefaults.standard.string(forKey: configKey),
-              let v = try? JSONValue.parse(raw), v.object?.isEmpty == false else { return nil }
-        return v
+    @MainActor static func lastGoodConfig() -> JSONValue? {
+        let raw = UserDefaults.standard.string(forKey: configKey)
+        if cachedConfigLoaded && cachedConfigRaw == raw { return cachedConfig }
+        cachedConfigLoaded = true
+        cachedConfigRaw = raw
+        if let raw, let v = try? JSONValue.parse(raw), v.object?.isEmpty == false {
+            cachedConfig = v
+        } else {
+            cachedConfig = nil
+        }
+        return cachedConfig
     }
 
     /// view.js:312-314: keep a readable config for the next time AUTO-MAS is off.
-    static func saveConfig(snap: JSONValue?) {
+    @MainActor static func saveConfig(snap: JSONValue?) {
         guard let c = snap?["config"], let o = c.object, !o.isEmpty, o["_错误"] == nil else { return }
-        UserDefaults.standard.set(c.encodedString(), forKey: configKey)
+        let encoded = c.encodedString()
+        cachedConfigLoaded = true
+        cachedConfigRaw = encoded
+        cachedConfig = c
+        UserDefaults.standard.set(encoded, forKey: configKey)
+    }
+
+    @MainActor static func clearConfigCache() {
+        cachedConfigLoaded = true
+        cachedConfigRaw = nil
+        cachedConfig = nil
+        UserDefaults.standard.removeObject(forKey: configKey)
     }
 
     /// The last readable snap.master.MAA, kept by EWLastGood.save under the web's key (view.js:423-426).
-    static func lastGoodMaster() -> JSONValue? {
+    @MainActor static func lastGoodMaster() -> JSONValue? {
         guard let raw = UserDefaults.standard.string(forKey: EWLastGood.key),
               let all = try? JSONValue.parse(raw), let v = all["MAA"], !v.isNull else { return nil }
         return v

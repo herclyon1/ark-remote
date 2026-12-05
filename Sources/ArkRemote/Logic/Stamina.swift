@@ -220,7 +220,9 @@ func stampFrom(_ epoch: Double?) -> String {
               m.output.count > 1, let sub = m.output[1].substring else { return false }
         guard let j = try? Self.decodeB64(String(sub)) else { return false }
         if j["sk"] == nil && j["kuro"] == nil { return false }
-        saveTokens(j)
+        var cur = (tokens ?? loadTokens())?.object ?? [:]
+        for (k, v) in j.object ?? [:] where k == "sk" || k == "kuro" { cur[k] = v }
+        saveTokens(.object(cur))
         return true
     }
 
@@ -297,14 +299,15 @@ func stampFrom(_ epoch: Double?) -> String {
     // MARK: 森空岛
 
     func skRefresh(_ sk: JSONValue) async throws -> SkTokenSkew {
-        let (body, _) = try await fetch("\(Self.zonai)/web/v1/auth/refresh", "GET",
-                                        ["cred": jsStr(sk["cred"]), "dId": jsStr(sk["dId"])], nil, false)
+        let (body, status) = try await fetch("\(Self.zonai)/web/v1/auth/refresh", "GET",
+                                             ["cred": jsStr(sk["cred"]), "dId": jsStr(sk["dId"])], nil, false)
+        guard (200..<300).contains(status) else { throw AppError("森空岛 HTTP \(status)") }
         let j = try JSONValue.parse(body)
         if let code = j["code"], code != .int(0) {
             throw AppError("森空岛刷新失败：" + (j["message"].map { $0.truthy ? $0.jsString : code.jsString } ?? code.jsString))
         }
         var skew = 0
-        if let t = j["timestamp"], t.truthy, let ts = t.number { skew = Int(ts) - nowSec() }
+        if let t = j["timestamp"], t.truthy, let ts = t.strictNumber, let ti = safeInt(ts) { skew = ti - nowSec() }
         let old = jsStr(sk["token"])
         let token = jsStr(j["data"]?["token"]).isEmpty ? old : jsStr(j["data"]?["token"])
         if token != old && readGen == gen {
@@ -325,7 +328,8 @@ func stampFrom(_ epoch: Double?) -> String {
         let secret = pathname + query + stamp + caJSON
         let sign = Hash.md5Hex(Array(Hash.hmacSHA256Hex(key: Array(ts.token.utf8), message: Array(secret.utf8)).utf8))
         let headers = ["cred": jsStr(sk["cred"]), "sign": sign, "platform": "3", "timestamp": stamp, "dId": dId, "vName": "1.0.0"]
-        let (body, _) = try await fetch(Self.zonai + path, "GET", headers, nil, false)
+        let (body, status) = try await fetch(Self.zonai + path, "GET", headers, nil, false)
+        guard (200..<300).contains(status) else { throw AppError("森空岛 HTTP \(status)") }
         let j = try JSONValue.parse(body)
         if let code = j["code"], code != .int(0) {
             throw AppError((j["message"]?.truthy == true ? j["message"]!.jsString : nil) ?? ("code " + code.jsString))
@@ -361,15 +365,15 @@ func stampFrom(_ epoch: Double?) -> String {
     /// `current` is the count at lastApAddTime and 森空岛 never moves it, so the live value is derived:
     /// one point per 6 minutes, capped at max.
     nonisolated static func arknightsLive(_ ap: JSONValue, nowSec: Double) -> GameStamina {
-        guard let cur = jsNumber(ap["current"]), let top = jsNumber(ap["max"]), cur.isFinite, top.isFinite else {
+        guard let cur = ap["current"]?.strictNumber, let top = ap["max"]?.strictNumber else {
             return GameStamina(error: "森空岛没给理智")
         }
         var live = cur
-        if let last = jsNumber(ap["lastApAddTime"]), last.isFinite, last > 0, nowSec > last {
+        if let last = ap["lastApAddTime"]?.strictNumber, last > 0, nowSec > last {
             live = min(top, cur + ((nowSec - last) / 360).rounded(.down))
         }
         var o = GameStamina(current: safeInt(live), max: safeInt(top))
-        if live < top, let full = ap["completeRecoveryTime"], full.truthy { o.fullAt = stampFrom(full.number) }
+        if live < top, let full = ap["completeRecoveryTime"], full.truthy { o.fullAt = stampFrom(full.strictNumber) }
         return o
     }
 
@@ -411,7 +415,8 @@ func stampFrom(_ epoch: Double?) -> String {
     func kuroPost(_ path: String, _ headers: [String: String], _ data: [(String, String)]) async throws -> JSONValue {
         var h = ["source": "android", "version": "3.1.3", "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"]
         for (k, v) in headers { h[k] = v }
-        let (body, _) = try await fetch(Self.kuroBase + path, "POST", h, Data(formEncode(data).utf8), false)
+        let (body, status) = try await fetch(Self.kuroBase + path, "POST", h, Data(formEncode(data).utf8), false)
+        guard (200..<300).contains(status) else { throw AppError("库街区 HTTP \(status)") }
         let j = try JSONValue.parse(body)
         if !(j["success"]?.truthy ?? false) || j["code"] != .int(200) {
             let msg = [j["msg"], j["message"]].compactMap { $0 }.first(where: { $0.truthy })?.jsString
@@ -425,12 +430,21 @@ func stampFrom(_ epoch: Double?) -> String {
     func kuro(_ k: JSONValue) async -> WuwaStamina {
         do {
             var roleId = jsStr(k["roleId"]), serverId = jsStr(k["serverId"])
+            if roleId == "undefined" { roleId = "" }
             if roleId.isEmpty {
                 let roles = try await kuroPost("/gamer/role/list", ["token": jsStr(k["token"]), "devCode": jsStr(k["did"])], [("gameId", "3")])
-                guard let w = (roles.array ?? []).first(where: { jsNumber($0["gameId"]) == 3 }) else {
+                guard let w = (roles.array ?? []).first(where: { $0["gameId"]?.strictNumber == 3 }) else {
                     throw AppError("库街区账号下没有鸣潮角色")
                 }
-                roleId = w["roleId"]?.jsString ?? "undefined"
+                let rawRole: String
+                if let s = w["roleId"]?.string, !s.isEmpty {
+                    rawRole = s
+                } else if let n = safeInt(w["roleId"]?.strictNumber) {
+                    rawRole = String(n)
+                } else {
+                    throw AppError("库街区没返回角色 ID")
+                }
+                roleId = rawRole
                 serverId = jsStr(w["serverId"])
                 var kk = k.object ?? [:]
                 kk["roleId"] = .string(roleId)
@@ -439,27 +453,34 @@ func stampFrom(_ epoch: Double?) -> String {
             }
             // getData is the widget's cached copy (cheap, never rate-limited); refresh makes 库街区 pull the game
             // again and answers 「操作频繁」 when asked a few times in a row. Read the cache; only if it is older
-            // than ten minutes ask for a refresh, and keep the cache when that is refused.
+            // than ten minutes ask for a refresh, and keep the cache when rate-limited.
             let args = [("gameId", "3"), ("serverId", serverId), ("roleId", roleId), ("type", "1"), ("sizeType", "1")]
             let hdr = ["token": jsStr(k["token"]), "did": jsStr(k["did"])]
             var w = try await kuroPost("/gamer/widget/game3/getData", hdr, args)
             // ntfy's clock, as every other age here (Relay.serverNowMs): 库街区's serverTime and the full-time stamp are a
             // server's, which a phone clock that is off misread (app-opt-round7-1108 R7-03, D-19).
             let now = Relay.shared.serverNowMs() / 1000
-            let age: Double = (w["serverTime"]?.truthy == true) ? now - (jsNumber(w["serverTime"]) ?? .nan) : .infinity
+            let age: Double = w["serverTime"]?.strictNumber.map { now - $0 } ?? .infinity
             if age > 600 {
-                if let fresh = try? await kuroPost("/gamer/widget/game3/refresh", hdr, args) { w = fresh }   // rate-limited: the cache will do
+                do {
+                    w = try await kuroPost("/gamer/widget/game3/refresh", hdr, args)
+                } catch {
+                    let msg = errorMessage(error)
+                    logger.info("kuro refresh skipped, using cached getData: \(msg)")
+                    if msg.contains("登录") || msg.contains("过期") || msg.contains("401") || msg.contains("220") {
+                        throw error
+                    }
+                }
             }
             let e = w["energyData"] ?? .object([:]), st = w["storeEnergyData"] ?? .object([:])
             let wk = w["weeklyData"] ?? .object([:]), lv = w["livenessData"] ?? .object([:])
-            guard let curV = e["cur"] else {
+            guard let cur = e["cur"]?.strictNumber, let total = e["total"]?.strictNumber else {
                 throw AppError("库街区没给波片：" + (w.object?.keys.sorted().prefix(6).joined(separator: "、") ?? ""))
             }
             // The live count follows from the full-time stamp (1 波片 per 6 min), so a cached copy still shows the right number now.
-            let full = jsNumber(e["refreshTimeStamp"]) ?? 0, total = jsNumber(e["total"]) ?? .nan
-            let cur = jsNumber(curV) ?? .nan
+            let full = e["refreshTimeStamp"]?.strictNumber ?? 0
             let live: Double = full > now ? Swift.max(cur, total - ((full - now) / 360).rounded(.up)) : (full > 0 ? total : cur)
-            func int(_ v: JSONValue?) -> Int? { safeInt(jsNumber(v)) }
+            func int(_ v: JSONValue?) -> Int? { safeInt(v?.strictNumber) }
             let shown = Swift.min(total, live)
             var o = WuwaStamina(waveplates: safeInt(shown), max: safeInt(total),
                                 reserve: int(st["cur"]), reserveMax: int(st["total"]),
@@ -507,6 +528,11 @@ func stampFrom(_ epoch: Double?) -> String {
         // a read where every game failed (no network, a server error page) does not replace the last good one stored
         // for the next open (edge audit 7)
         let allFailed = s.0.error != nil && s.1.error != nil && ww.error != nil
+        if allFailed {
+            err = [s.0.error, s.1.error, ww.error].compactMap { $0 }.first ?? "没读到"
+        } else {
+            err = ""
+        }
         if !allFailed, let d = try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(reading)) {
             let c: JSONValue = .object(["at": .double(at), "data": d])
             UserDefaults.standard.set(c.encodedString(), forKey: Self.cacheKey)

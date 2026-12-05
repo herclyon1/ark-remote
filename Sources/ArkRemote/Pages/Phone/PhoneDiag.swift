@@ -44,7 +44,10 @@ final class DiagLog: @unchecked Sendable {
         lock.unlock()
         UserDefaults.standard.set(value, forKey: Self.enabledKey)
         if value { record("diag", ["state": "on"]) }
-        Task { @MainActor in DiagUI.shared.setOn(value) }
+        Task { @MainActor in
+            DiagUI.shared.setOn(value)
+            if value { DiagWatch.start() }
+        }
     }
 
     /// One event: `{t: epoch ms, kind, ...fields}`. A no-op while the switch is off.
@@ -113,14 +116,27 @@ final class DiagLog: @unchecked Sendable {
         JSONValue.object(exportObject(appVersion: appVersion)).encodedString()
     }
 
-    /// A URL for the log without secrets: query dropped, and on ntfy the first path segment (the mailbox name) masked.
-    static func redact(_ urlString: String) -> String {
-        guard let u = URL(string: urlString), let host = u.host else { return "?" }
-        var parts = u.path.split(separator: "/").map(String.init)
-        if urlString.hasPrefix(ntfyBase), !parts.isEmpty { parts[0] = "<信箱>" }
-        // the state object's name is as good as the topic for reading the state
-        if urlString.hasPrefix(cosBase), parts.first == "state", parts.count > 1 { parts[1] = "<状态>" }
-        return host + "/" + parts.joined(separator: "/")
+    /// A URL or error message for the log without secrets: query/tokens scrubbed, ntfy mailbox / COS state / COS cmd keys masked.
+    static func redact(_ raw: String) -> String {
+        if let u = URL(string: raw), let host = u.host, raw.hasPrefix("http://") || raw.hasPrefix("https://") {
+            var parts = u.path.split(separator: "/").map(String.init)
+            if raw.hasPrefix(ntfyBase), !parts.isEmpty { parts[0] = "<信箱>" }
+            // the state object's name is as good as the topic for reading the state
+            if raw.hasPrefix(cosBase), parts.first == "state", parts.count > 1 { parts[1] = "<状态>" }
+            if raw.hasPrefix(cmdCosBase), parts.first == "cmd", parts.count > 1 { parts[1] = "<指令>" }
+            return host + "/" + parts.joined(separator: "/")
+        }
+        var out = RecKit.scrub(raw)
+        if let re = try? Regex(NSRegularExpression.escapedPattern(for: ntfyBase) + #"/[^\s/"')\]}>]+"#) {
+            out = out.replacing(re, with: ntfyBase + "/<信箱>")
+        }
+        if let re = try? Regex(NSRegularExpression.escapedPattern(for: cosBase) + #"/state/[^\s/"')\]}>]+"#) {
+            out = out.replacing(re, with: cosBase + "/state/<状态>")
+        }
+        if let re = try? Regex(NSRegularExpression.escapedPattern(for: cmdCosBase) + #"/cmd/[^\s/"')\]}>]+"#) {
+            out = out.replacing(re, with: cmdCosBase + "/cmd/<指令>")
+        }
+        return out
     }
 }
 
@@ -131,17 +147,18 @@ final class DiagLog: @unchecked Sendable {
 }
 
 /// Writes a line when the device goes on / off the network, the reachability of the outside flips, or the
-/// machine status line changes. Re-armed after each change (Observation), so it costs nothing while nothing moves.
+/// machine status line changes. Re-armed after each change only while 诊断记录 is enabled.
 @MainActor enum DiagWatch {
     private static var started = false
 
     static func start() {
-        guard !started else { return }
+        guard DiagLog.shared.enabled, !started else { return }
         started = true
         arm()
     }
 
     private static func arm() {
+        guard DiagLog.shared.enabled else { started = false; return }
         let live = Live.shared, relay = Relay.shared
         let before = (live.deviceOnline, live.netOk, relay.statusText)
         withObservationTracking {
@@ -150,6 +167,7 @@ final class DiagLog: @unchecked Sendable {
             _ = relay.statusText
         } onChange: {
             Task { @MainActor in
+                guard DiagLog.shared.enabled else { started = false; return }
                 let now = (live.deviceOnline, live.netOk, relay.statusText)
                 if now.0 != before.0 { DiagLog.shared.record("network", ["device": now.0 ? "online" : "offline"]) }
                 if now.1 != before.1 { DiagLog.shared.record("reach", ["netOk": now.1 ? "yes" : "no"]) }
@@ -182,9 +200,10 @@ struct SelfCheckItem: Sendable, Equatable {
         let cfgOk = cfg.map { !$0.topic.isEmpty && !$0.pin.isEmpty } ?? false
         out.append(SelfCheckItem(name: "信箱和 PIN", ok: cfgOk, detail: cfgOk ? "已填" : "没填",
                                  fix: cfgOk ? "" : "到「手机 › 粘贴免输入链接」填"))
-        let acc = stamina.tokens == nil ? "" : stamina.status()
+        let tok = stamina.tokens ?? stamina.loadTokens()
+        let acc = tok == nil ? "" : stamina.status()
         // the 库街区 key only reads 鸣潮's 体力 and may be left out: not a failure when it is not set
-        let kuro = (stamina.tokens ?? stamina.loadTokens())?["kuro"]?.truthy == true
+        let kuro = tok?["kuro"]?.truthy == true
         out.append(SelfCheckItem(name: "库街区密钥", ok: kuro, detail: kuro ? "已填" : "没设置，鸣潮体力不显示", neutral: !kuro))
 
         // 2. the phone's own network
@@ -386,14 +405,15 @@ func diagKB(_ text: String) -> String {
     private func upload(_ rec: [String: JSONValue]) async {
         let body = JSONValue.object(rec).encodedString()
         let key = Self.keyFor(), kb = diagKB(body)
-        if await DiagUpload.put(name: key, data: Data(body.utf8)) {
+        let res = await DiagUpload.putWithReason(name: key, data: Data(body.utf8))
+        if res.ok {
             sentN += 1
             report(rec, "sent", "已送达 \(sentN) 份（这份 \(kb) KB）", key)
             await flush()
         } else {
-            // DiagUpload.put says only yes / no, so the web's reason is 「原因不明」 here (view.js upWord's own fallback)
-            keep(key, body)
-            report(rec, "kept", "没送到，手机里存着 \(keptN) 份；点这行可复制 / 分享", key)
+            let why = res.reason ?? "原因不明"
+            keep(key, body, why: why)
+            report(rec, "kept", "没送到（\(why)），手机里存着 \(keptN) 份；点这行可复制 / 分享", key)
         }
     }
 
@@ -414,38 +434,54 @@ func diagKB(_ text: String) -> String {
     }
 
     /// The queue left on the phone, oldest first, until one does not go.
+    /// Re-reads the queue after each `await` and removes by `key` so a concurrent `keep()` during upload is never overwritten.
     private func flush() async {
         guard !flushing else { return }
         flushing = true
         defer { flushing = false }
-        var a = readQ()
-        while let it = a.first {
-            guard let key = it["key"]?.string, let body = it["body"]?.string else { a.removeFirst(); writeQ(a); continue }
-            guard await DiagUpload.put(name: key, data: Data(body.utf8)) else { break }
-            a.removeFirst()
-            writeQ(a)
+        while true {
+            let current = readQ()
+            guard let it = current.first else { break }
+            guard let key = it["key"]?.string, let body = it["body"]?.string else {
+                writeQ(Array(current.dropFirst()))
+                continue
+            }
+            let res = await DiagUpload.putWithReason(name: key, data: Data(body.utf8))
+            guard res.ok else { break }
+            let fresh = readQ().filter { $0["key"]?.string != key }
+            writeQ(fresh)
             sentN += 1
-            line = "补送成功，本地还剩 \(a.count) 份"
+            line = "补送成功，本地还剩 \(fresh.count) 份"
         }
     }
 
+    /// Stored in Application Support/diag-rec (via RecKit) instead of UserDefaults to avoid bloating SharedPreferences XML.
     private func readQ() -> [JSONValue] {
-        guard let raw = UserDefaults.standard.string(forKey: Self.queueKey), let v = try? JSONValue.parse(raw) else { return [] }
-        return v.array ?? []
+        if let raw = RecKit.get(Self.queueKey), let v = try? JSONValue.parse(raw), let arr = v.array {
+            return arr
+        }
+        // One-time migration from legacy UserDefaults storage.
+        if let legacy = UserDefaults.standard.string(forKey: Self.queueKey),
+           let v = try? JSONValue.parse(legacy), let arr = v.array {
+            RecKit.set(Self.queueKey, legacy)
+            UserDefaults.standard.removeObject(forKey: Self.queueKey)
+            return arr
+        }
+        return []
     }
 
     private func writeQ(_ list: [JSONValue]) {
         var a = list
         var dropped = 0
         while a.count > Self.keepMax { a.removeFirst(); dropped += 1 }
-        UserDefaults.standard.set(JSONValue.array(a).encodedString(), forKey: Self.queueKey)
+        RecKit.set(Self.queueKey, JSONValue.array(a).encodedString())
         keptN = a.count
         if dropped > 0 { line = "本地存不下，扔掉最早的 \(dropped) 份；现存 \(a.count) 份" }
     }
 
-    private func keep(_ key: String, _ body: String) {
+    private func keep(_ key: String, _ body: String, why: String = "原因不明") {
         var a = readQ()
-        a.append(.object(["key": .string(key), "body": .string(body), "why": .string("原因不明"), "at": .double(nowMs())]))
+        a.append(.object(["key": .string(key), "body": .string(body), "why": .string(why), "at": .double(nowMs())]))
         writeQ(a)
     }
 

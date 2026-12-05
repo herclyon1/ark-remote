@@ -107,8 +107,7 @@ extension SetupScreen {
     @MainActor static func takeLink() -> Bool {
         guard let s = PhoneLink.pasted()?.trimmingCharacters(in: .whitespacesAndNewlines), s.contains("#k="),
               let u = URL(string: s) else { return false }
-        PhoneLink.open(u)
-        return Relay.shared.config != nil
+        return PhoneLink.open(u)
     }
 
     /// On open nobody has tapped anything yet: reading another app's clip there made iOS ask 「允许粘贴」 on the very first

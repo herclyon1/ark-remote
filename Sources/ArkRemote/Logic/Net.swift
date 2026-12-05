@@ -195,6 +195,18 @@ enum JSONValue: Codable, Sendable, Equatable {
         default: return nil
         }
     }
+    /// Strict numeric value: only real JSON numbers or non-empty numeric strings (never turns `.null`, `.bool`, or `""` into 0).
+    var strictNumber: Double? {
+        switch self {
+        case .int(let i): return Double(i)
+        case .double(let d): return d.isFinite ? d : nil
+        case .string(let s):
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, let d = Double(t), d.isFinite else { return nil }
+            return d
+        default: return nil
+        }
+    }
     /// JS truthiness.
     var truthy: Bool {
         switch self {
@@ -295,10 +307,23 @@ func errorMessage(_ error: Error) -> String {
 /// second, the one usually hit (edge audit 26); and a limit is not a lost network (edge audit 12).
 struct NtfyLimit: LocalizedError, Sendable {
     let daily: Bool
+    let cosReason: String?
+    init(daily: Bool, cosReason: String? = nil) {
+        self.daily = daily
+        self.cosReason = cosReason
+    }
     var errorDescription: String? {
-        guard daily else { return "太频繁了，歇几秒再点（429）" }
-        let next = (nowSec() / 86400 + 1) * 86400   // the next UTC midnight, said on this phone's clock
-        return "今天信箱的发送额度用完了，\(clockHHMM(ms: Double(next) * 1000)) 恢复（429）"
+        let base: String
+        if daily {
+            let next = (nowSec() / 86400 + 1) * 86400   // the next UTC midnight, said on this phone's clock
+            base = "今天信箱的发送额度用完了，\(clockHHMM(ms: Double(next) * 1000)) 恢复（429）"
+        } else {
+            base = "太频繁了，歇几秒再点（429）"
+        }
+        if let cosReason, !cosReason.isEmpty {
+            return "\(base)；COS \(cosReason)"
+        }
+        return base
     }
 }
 
@@ -320,7 +345,7 @@ func httpFetch(_ urlString: String, method: String = "GET", headers: [String: St
         (data, resp) = try await URLSession.shared.data(for: req)
     } catch {
         // 诊断记录 (Pages/Phone/PhoneDiag.swift): a no-op unless the switch is on
-        DiagLog.shared.record("fetch", ["method": method, "url": DiagLog.redact(urlString), "ms": "\(Int(nowMs() - t0))", "error": errorMessage(error)])
+        DiagLog.shared.record("fetch", ["method": method, "url": DiagLog.redact(urlString), "ms": "\(Int(nowMs() - t0))", "error": DiagLog.redact(errorMessage(error))])
         throw error
     }
     let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -509,7 +534,7 @@ private final class CosResultBox: @unchecked Sendable {
     /// Takes a newer state (view.js: `if (!snap || s.at > snap.at) { snap = s; save_cache(); render(); }`).
     @discardableResult
     func adopt(_ s: JSONValue?) -> Bool {
-        guard let s, let at = s["at"]?.number else { return false }
+        guard let s, let at = s["at"]?.strictNumber else { return false }
         if let cur = snapAt, Double(cur) >= at { return false }
         snap = s
         saveCache()
@@ -520,13 +545,6 @@ private final class CosResultBox: @unchecked Sendable {
     func setStatus(_ text: String, _ state: String) {
         if statusText != text { statusText = text }
         if statusState != state { statusState = state }
-    }
-
-    /// The web page's toast. There is no toast in the App: the text goes to the status line under the tab titles
-    /// (Feedback.status). Each remaining call picks its native pattern instead (Pages/Shell/Feedback.swift).
-    @available(*, deprecated, message: "no toasts: Feedback.status, a disabled button with its footer, ShareLink, or the control's own state (Pages/Shell/Feedback.swift)")
-    func showToast(_ text: String, ms: Int = 2600) {
-        Feedback.status(text)
     }
 
     /// view.js ask(title, msg, "好", false, { single: true }). One alert at a time (view.js:46, UIAlertController presents
@@ -633,7 +651,7 @@ private final class CosResultBox: @unchecked Sendable {
         do {
             let (data, status) = try await transport(url, "POST", [:], payload)
             if status == 429 {
-                return NtfyLimit(daily: (try? JSONValue.parse(data))?["code"]?.number == 42908)
+                return NtfyLimit(daily: (try? JSONValue.parse(data))?["code"]?.strictNumber == 42908)
             }
             if !(200..<300).contains(status) { return AppError("HTTP \(status)") }
             return nil
@@ -661,8 +679,10 @@ private final class CosResultBox: @unchecked Sendable {
     }
 
     private nonisolated static func dualSendError(ntfy: Error, cos: Error) -> Error {
-        if ntfy is NtfyLimit { return ntfy }
-        if ntfy is URLError { return ntfy }
+        if let limit = ntfy as? NtfyLimit {
+            return NtfyLimit(daily: limit.daily, cosReason: errorMessage(cos))
+        }
+        if ntfy is URLError && cos is URLError { return ntfy }
         return AppError("信箱 \(errorMessage(ntfy))；COS \(errorMessage(cos))")
     }
 
@@ -881,16 +901,21 @@ private final class CosResultBox: @unchecked Sendable {
     nonisolated static func joinChunks(_ m: JSONValue, box chunkBox: inout [String: [Int: String]]) throws -> JSONValue? {
         guard let slice = m["gzp"] else { return nil }
         let sid = m["sid"]?.jsString ?? ""
-        let i = safeInt(m["i"]?.number) ?? 0
-        let n = safeInt(m["n"]?.number) ?? 0
-        guard n > 0 else { return nil }   // `0..<n` traps on a negative count
+        guard let i = safeInt(m["i"]?.strictNumber),
+              let n = safeInt(m["n"]?.strictNumber),
+              n > 0, n <= 256, (0..<n).contains(i) else { return nil }
         var got = chunkBox[sid] ?? [:]
         got[i] = slice.string ?? slice.jsString
         chunkBox[sid] = got
         if got.count < n { return nil }
         chunkBox[sid] = nil
-        let blob = (0..<n).map { got[$0] ?? "" }.joined()
-        return try Self.unwrap(.object(["gz": .string(blob)]))
+        var parts: [String] = []
+        parts.reserveCapacity(n)
+        for idx in 0..<n {
+            guard let part = got[idx] else { return nil }
+            parts.append(part)
+        }
+        return try Self.unwrap(.object(["gz": .string(parts.joined())]))
     }
 
     /// net.js unwrap(m): plain `body`, or `gz` = base64 of gzip of the JSON text.
@@ -931,9 +956,22 @@ private final class CosResultBox: @unchecked Sendable {
     /// stop). nil when there is none (an older relay, a machine without COS) or the network fails.
     func cosHb() async -> JSONValue? {
         guard let cfg = config, !cfg.topic.isEmpty else { return nil }
-        guard let (data, status) = try? await fetchHb(Self.hbURL(topic: cfg.topic)),
-              status == 200, let m = try? JSONValue.parse(data), m["at"]?.number != nil else { return nil }
-        return m
+        do {
+            let (data, status) = try await fetchHb(Self.hbURL(topic: cfg.topic))
+            guard status == 200 else {
+                if status != 404 { logger.info("cosHb HTTP \(status)") }
+                return nil
+            }
+            let m = try JSONValue.parse(data)
+            guard m["at"]?.strictNumber != nil else {
+                logger.info("cosHb missing numeric at")
+                return nil
+            }
+            return m
+        } catch {
+            if !Live.isCancel(error) { logger.info("cosHb failed: \(errorMessage(error))") }
+            return nil
+        }
     }
 
     /// The relay's notice that a new state is on COS: `state <ts> <bytes>` (not JSON, so older readers skip it).
@@ -947,7 +985,18 @@ private final class CosResultBox: @unchecked Sendable {
     /// (an older relay, a machine without COS), the PIN does not match, or the network fails.
     func cosState() async -> JSONValue? {
         guard let cfg = config, !cfg.topic.isEmpty else { return nil }
-        guard let (data, status) = try? await httpFetch(Self.stateURL(topic: cfg.topic)), status == 200 else { return nil }
+        let data: Data
+        do {
+            let (body, status) = try await httpFetch(Self.stateURL(topic: cfg.topic))
+            guard status == 200 else {
+                if status != 404 { logger.info("cosState HTTP \(status)") }
+                return nil
+            }
+            data = body
+        } catch {
+            if !Live.isCancel(error) { logger.info("cosState fetch failed: \(errorMessage(error))") }
+            return nil
+        }
         // Decoded off the main thread: the whole state (base64 → the Swift inflater below → JSONValue's try-each-type
         // decoder) ran on the main actor after the GET, the first thing a pull to refresh does (Live.ping → pingInner).
         // The fluency audit (10-05) puts the 423 ms stall on the user's Android phone (0.4.0 状态 page, starting 381 ms
@@ -970,8 +1019,12 @@ private final class CosResultBox: @unchecked Sendable {
     nonisolated static func decodeCosState(_ data: Data, pin: String) -> (state: JSONValue?, pinOK: Bool?) {
         guard let m = try? JSONValue.parse(data), m["kind"]?.string == "state" else { return (nil, nil) }
         if m["pin"]?.jsString != pin { return (nil, false) }
-        let state = try? unwrap(m)
-        return (state, true)
+        do {
+            return (try unwrap(m), true)
+        } catch {
+            logger.warning("cosState unwrap failed: \(errorMessage(error))")
+            return (nil, true)
+        }
     }
 
     /// The status line when the PIN cannot be right (no state matched it on ntfy, or the one on COS carries another),
@@ -1007,7 +1060,12 @@ private final class CosResultBox: @unchecked Sendable {
                 if let done = try? joinChunks(m) { return done }
                 continue
             }
-            do { return try Self.unwrap(m) } catch { return nil }
+            do {
+                if let body = try Self.unwrap(m) { return body }
+            } catch {
+                logger.warning("latestState unwrap failed, skipping older state: \(errorMessage(error))")
+                continue
+            }
         }
         return nil
     }
@@ -1019,6 +1077,9 @@ private final class CosResultBox: @unchecked Sendable {
 /// system zlib: inflateInit2 with windowBits 16 + MAX_WBITS reads the gzip header and checks the CRC32 / ISIZE trailer
 /// (zlib manual, https://www.zlib.net/manual.html, inflateInit2).
 enum Gzip {
+    /// Hard output ceiling against corrupted/malicious gzip bombs (states are tens of KB; 10 MB is >100× headroom).
+    static let maxOutputBytes = 10 * 1024 * 1024
+
     static func inflate(_ data: Data) throws -> Data {
         guard data.count >= 18, data.starts(with: [0x1f, 0x8b, 8]) else { throw AppError("不是 gzip 数据") }
         var z = z_stream()
@@ -1030,6 +1091,7 @@ enum Gzip {
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         var out = Data()
         var ret = Z_OK
+        var exceeded = false
         input.withUnsafeMutableBufferPointer { inp in
             z.next_in = inp.baseAddress
             z.avail_in = uInt(inp.count)
@@ -1040,9 +1102,14 @@ enum Gzip {
                     ret = zlib.inflate(&z, Z_NO_FLUSH)
                     return buf.count - Int(z.avail_out)
                 }
+                if out.count + n > Self.maxOutputBytes {
+                    exceeded = true
+                    break
+                }
                 out.append(contentsOf: chunk[0..<n])
             } while ret == Z_OK
         }
+        if exceeded { throw AppError("gzip 数据过大") }
         guard ret == Z_STREAM_END else { throw AppError(ret == Z_BUF_ERROR ? "gzip 数据不完整" : "gzip 数据损坏") }
         return out
     }

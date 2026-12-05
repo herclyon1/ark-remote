@@ -48,7 +48,7 @@ import XCTest
 
     /// The day words assume the phone's day turns within a few hours of the machine's (Tokyo is one hour ahead).
     func requireNearBeijing() throws {
-        let diff = abs(TimeZone.current.secondsFromGMT() - (machineZone?.secondsFromGMT() ?? 0))
+        let diff = abs(TimeZone.current.secondsFromGMT() - machineZone.secondsFromGMT())
         if diff > 3 * 3600 { throw XCTSkip("phone zone too far from the machine's for the day words") }
     }
 
@@ -282,19 +282,18 @@ import XCTest
                        "要几个 row title must not use maxWidth .infinity rowTitle beside an expanding TextField")
     }
 
-    /// BossPiP owns UIKit/AVKit view controllers and belongs under Pages/Phone/ (never hidden in Logic/ to dodge
-    /// ark-native-lint.py), driven by real UIKit notifications, AVPictureInPictureController KVO, and NWPathMonitor
-    /// with zero Task.sleep / asyncAfter / Timer delays.
-    func testBossPiPLivesInUILayerAndUsesEventDrivenLifecycle() throws {
-        XCTAssertFalse(FileManager.default.fileExists(atPath: RepoFiles.url("Sources/ArkRemote/Logic/BossPiP.swift").path),
-                       "BossPiP.swift must not live in Logic/")
-        let code = try RepoFiles.lines("Sources/ArkRemote/Pages/Phone/BossPiP.swift").map(RepoFiles.code).joined(separator: "\n")
-        XCTAssertFalse(code.contains("Task.sleep("), "BossPiP must not use Task.sleep")
-        XCTAssertFalse(code.contains("asyncAfter("), "BossPiP must not use asyncAfter")
-        XCTAssertTrue(code.contains(#"\.isPictureInPicturePossible"#), "BossPiP must observe isPictureInPicturePossible via KVO")
-        XCTAssertTrue(code.contains("UIWindow.didBecomeKeyNotification") && code.contains("UIScene.didActivateNotification"),
-                      "BossPiP must react to UIKit window/scene readiness notifications")
-        XCTAssertTrue(code.contains("NWPathMonitor"), "BossPiP must recover UDP listener via NWPathMonitor")
+    /// Retired iPhone-only and archived template features must not creep back into Sources/.
+    func testRetiredFeaturesAbsentFromSources() {
+        for rel in [
+            "Sources/ArkRemote/ViewModel.swift",
+            "Sources/ArkRemote/Logic/Medication.swift",
+            "Sources/ArkRemote/Pages/Phone/MedicationRows.swift",
+            "Sources/ArkRemote/Pages/Phone/BossPiP.swift",
+            "Sources/ArkRemote/Pages/Endfield/EndfieldSample.swift",
+            "Sources/ArkRemote/Pages/Wuwa/WuwaSample.swift",
+        ] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: RepoFiles.url(rel).path), "\(rel) should stay out of production Sources/")
+        }
     }
 
     /// The words under a farm by main stat: the estimate is said to be one and never says 完成; the unread are said not

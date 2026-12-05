@@ -9,19 +9,10 @@
 
 import SwiftUI
 
-/// The 鸣潮 card, copied from schema.js:220-239 (labels and hints verbatim).
+/// The 鸣潮 card, backed by the single source of truth tables in Logic/Schema.swift (`tacet`, `forge`).
 enum WuwaSchema {
-    /// 无音区: OK-WW stores only the index into the game's F2 list; each index drops two echo sets (schema.js:54).
-    /// 3.7 list (2026-09-30), row for row as relay/ark_relay/wuwa_tacet.py TACET and schema.js:60-68.
-    static let tacet: [(names: [String], value: Int)] = [
-        (["衔梦照世之心", "茜染怀想之花"], 1),
-        (["衔梦照世之心", "镜影流电之瞬"], 2),
-        (["羽落空尘之歌", "冥途夜行之灯"], 3),
-        (["羽落空尘之歌", "清邪荡煞之心"], 4),
-        (["雪落无声之愿", "剪心辑梦之影"], 5),
-        (["听唤语义之愿", "长路启航之星"], 6),
-        (["长路启航之星", "斑驳粉饰之沫"], 7),
-    ]
+    /// 无音区: OK-WW stores only the index into the game's F2 list; each index drops two echo sets.
+    static let tacet: [(names: [String], value: Int)] = ArkRemote.tacet.map { ($0.names, $0.value) }
 
     /// Echo set icons in Module.xcassets, exported verbatim from schema.js SET_ICONS (76×76 PNGs from the Kuro wiki, oldest first).
     /// Asset names stay ASCII because they become Android resources.
@@ -39,30 +30,8 @@ enum WuwaSchema {
         "茜染怀想之花": "echo-set-11",
     ]
 
-    /// 凝素领域: all 20 of relay wuwa_tables.py FORGERY (1–5 梦州, 6–10 拉海洛, 11–15 黎那汐塔, 16–20 今州),
-    /// four regions in the order 迅刀 / 音感仪 / 长刃 / 臂铠 / 佩枪.
-    static let forge: [EWChoice] = [
-        EWChoice("1 · 迅刀（陨翼云渊）", "1"),
-        EWChoice("2 · 音感仪（静灭云渊）", "2"),
-        EWChoice("3 · 长刃（裂斩云渊）", "3"),
-        EWChoice("4 · 臂铠（碎蚀云渊）", "4"),
-        EWChoice("5 · 佩枪（沉熄云渊）", "5"),
-        EWChoice("6 · 迅刀（荒蓁旧殿）", "6"),
-        EWChoice("7 · 音感仪（残照终课）", "7"),
-        EWChoice("8 · 长刃（灾逆旧殿）", "8"),
-        EWChoice("9 · 臂铠（虚诞终课）", "9"),
-        EWChoice("10 · 佩枪（余烬终课）", "10"),
-        EWChoice("11 · 迅刀（赦罪庭园）", "11"),
-        EWChoice("12 · 音感仪（浸礼海渊）", "12"),
-        EWChoice("13 · 长刃（赞颂庭园）", "13"),
-        EWChoice("14 · 臂铠（祝祭海渊）", "14"),
-        EWChoice("15 · 佩枪（告解海渊）", "15"),
-        EWChoice("16 · 迅刀（熔毁废都）", "16"),
-        EWChoice("17 · 音感仪（旋雾之森）", "17"),
-        EWChoice("18 · 长刃（侵蚀废都）", "18"),
-        EWChoice("19 · 臂铠（流月之森）", "19"),
-        EWChoice("20 · 佩枪（欲燃之森）", "20"),
-    ]
+    /// 凝素领域: single source of truth from Logic/Schema.swift `forge`.
+    static let forge: [EWChoice] = ArkRemote.forge.map { EWChoice($0.label, $0.value.jsString) }
 
     /// Each hint says what the row does, shortened in place (design rule 8; BOARD/App-待他定项-从记录定-1014.md W4): no
     /// 「只在上面选…时才有用」, since those rows are hidden for the other choices (`hidden(_:)`). The hints are only read in
@@ -79,11 +48,12 @@ enum WuwaSchema {
         // our own name, as 无音区 below: OK-WW's 「刷第几个凝素领域 (F2列表)」 won over `label`, and in a half-width column on
         // iPhone Duo's inner display (Pages/Shell/DuoColumns.swift) it pushed the value onto a second line (review 10-25)
         EWFieldSpec(path: "DailyTask.json/Which Forgery Challenge to Farm", type: .select, name: "凝素领域打哪个",
-                    hint: "凝素领域按想要的武器材料挑。", choices: forge),
+                    hint: "凝素领域按想要的武器材料挑。", choices: forge, numericChoice: true),
         // our own name: OK-WW's 「刷第几个无音区 (F2列表)」 wrapped the name and the value onto two lines each (review 鸣潮 2)
         EWFieldSpec(path: "DailyTask.json/Which Tacet Suppression to Farm", type: .icons, name: "无音区打哪个",
                     hint: "无音区按想要的声骸套装挑。",
-                    choices: tacet.map { EWChoice($0.names.joined(separator: " ＋ "), String($0.value)) }),
+                    choices: tacet.map { EWChoice($0.names.joined(separator: " ＋ "), String($0.value)) },
+                    numericChoice: true),
         // the first two settlements (his 10-12 11:17 「我要的就是要刷前两个残像聚落，第2个就是落渊南丘」; the relay's
         // mastercfg_okww.py ONLY_NESTS 梦枢天罗、落渊南丘); the old 「只刷落渊南丘」 was out of date
         // a fixed task of its own (NightmareNestTask), not an option of 体力刷什么: drawn in its own card (WuwaPage nestCard)
@@ -108,8 +78,6 @@ struct WuwaPageData {
     var weeklyBossNames: [Int: String] = [:]
     /// path (or "relay|tacet_shots", "wb|OK-WW|第几个周本") -> the small lines under that row.
     var tags: [String: EWRowTag] = [:]
-
-    static let sample = WuwaPageData(master: .wuwaSample)
 }
 
 struct WuwaPage: View {
@@ -261,10 +229,12 @@ struct WuwaPage: View {
     }
 
     /// The 每周 card's footer (view.js:976-995), no 「行名：」 list (A2/W4): each sentence names what it is about.
-    static let weeklyFoot = "周常乐园不花体力；周本花体力，一周领 3 次奖励。\n"
-        // the reset as the 方舟 page gives it: weekgate.py counts weeks from Monday 04:00 Beijing = 05:00 Tokyo
-        + "做完后停到下周一 05:00（东京时间）。\n"
-        + "周本的序号在游戏里按 F2 打开周本列表从上往下数，第一个是 1。新 Boss 上线顺序会变，换本时记得来改。"
+    /// Converted from Monday 04:00 Beijing to this phone's local time instead of hardcoding Tokyo time.
+    static var weeklyFoot: String {
+        "周常乐园不花体力；周本花体力，一周领 3 次奖励。\n"
+            + "做完后停到下周一 \(phoneHHMM(fromMachine: "04:00"))。\n"
+            + "周本的序号在游戏里按 F2 打开周本列表从上往下数，第一个是 1。新 Boss 上线顺序会变，换本时记得来改。"
+    }
 
     /// Weekly items: done this week stops them, Monday 04:00 brings them back (view.js:510-535).
     /// Read-only lines are the system label + value row (LabeledContent: the name leading, the value trailing in the
