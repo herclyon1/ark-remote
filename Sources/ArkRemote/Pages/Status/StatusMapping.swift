@@ -58,9 +58,26 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
     let stepIdx = safeInt(raw["step_idx"]?.strictNumber) ?? 0
     let stepTotal = safeInt(raw["step_total"]?.strictNumber) ?? 0
     let stepAt = safeInt(raw["step_at"]?.strictNumber) ?? 0
+    let segments: [StatusRunSegment] = (raw["segments"]?.array ?? []).enumerated().compactMap { idx, item in
+        guard let sc = item["script"]?.string, !sc.isEmpty else { return nil }
+        let nm = item["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? (StatusData.ownerName[sc] ?? sc)
+        let st = StatusRunSegmentState(rawValue: item["status"]?.string ?? "") ?? .pending
+        let sEst = max(60, safeInt(item["est_sec"]?.strictNumber) ?? 600)
+        let sAct = max(0, safeInt(item["actual_sec"]?.strictNumber) ?? 0)
+        let sEl = max(0, safeInt(item["elapsed_sec"]?.strictNumber) ?? 0)
+        return StatusRunSegment(order: idx, script: sc, name: nm, status: st, estSec: sEst, actualSec: sAct, elapsedSec: sEl)
+    }
+    let steps: [StatusRunStep] = (raw["steps"]?.array ?? []).enumerated().compactMap { idx, item in
+        guard let title = item["title"]?.string, !title.isEmpty else { return nil }
+        let st = StatusRunStepState(rawValue: item["status"]?.string ?? "") ?? .pending
+        let det = item["detail"]?.string ?? ""
+        let t = max(0, safeInt(item["at"]?.strictNumber) ?? 0)
+        return StatusRunStep(order: idx, title: title, status: st, detail: det, at: t)
+    }
     return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs,
                            queue: queue, qIdx: qIdx, qTotal: qTotal, qNext: qNext,
-                           step: step, stepIdx: stepIdx, stepTotal: stepTotal, stepAt: stepAt)
+                           step: step, stepIdx: stepIdx, stepTotal: stepTotal, stepAt: stepAt,
+                           segments: segments, steps: steps)
 }
 
 /// Canonicalizes legacy queue aliases to current queue names (relay config.py ALIASES).
@@ -177,6 +194,20 @@ extension StatusData {
                                times: (q["时刻"]?.array ?? []).compactMap { $0.string.flatMap(statusTimeHHMM) })
         }
         d.currentQueue = d.queues.contains(where: { $0.name == currentQueue }) ? currentQueue : (d.queues.first?.name ?? currentQueue)
+        // 老版本心跳缺 segments 时，按当前班次 queues 里的真实脚本顺序平滑补全多色分段
+        if var run = d.activeRun, run.segments.isEmpty,
+           let q = d.queues.first(where: { $0.name == run.queue }),
+           q.scripts.contains(run.script) {
+            let activeIdx = q.scripts.firstIndex(of: run.script) ?? 0
+            let defaultEst: [String: Int] = ["MAA": 480, "OK-WW": 900, "MaaEnd": 1200]
+            run.segments = q.scripts.enumerated().map { idx, sc in
+                let st: StatusRunSegmentState = idx < activeIdx ? .done : (idx == activeIdx ? .running : .pending)
+                let est = sc == run.script ? run.estSec : (defaultEst[sc] ?? 600)
+                return StatusRunSegment(order: idx, script: sc, name: StatusData.ownerName[sc] ?? sc,
+                                        status: st, estSec: est, actualSec: st == .done ? est : 0, elapsedSec: st == .done ? est : 0)
+            }
+            d.activeRun = run
+        }
 
         // plan text: 🕘 time rows, ▸ game rows with hint lines under them
         let planText = snap?["plan"]?.string ?? ""
@@ -240,7 +271,7 @@ extension StatusData {
                     StatusPlanGame(name: l.replacingOccurrences(of: "▸", with: "").trimmingCharacters(in: .whitespaces), hints: []))
                 continue
             }
-            if let b = blocks.indices.last, let g = blocks[b].games.indices.last { blocks[b].games[g].hints.append(statusTidyHint(l)) }
+            if let b = blocks.indices.last, let g = blocks[b].games.indices.last { blocks[b].games[g].hints.append(statusPlainPlanHint(l)) }
             else if blocks.isEmpty { foot.append(l) }   // view.js:229 `else if (!cur) foot.push(l)`
         }
         for i in blocks.indices {
@@ -557,4 +588,26 @@ func statusTidyHint(_ raw: String) -> String {
         i += 1
     }
     return out
+}
+
+/// Unifies 3-game stamina verbs in 班次 summary lines to 「刷体力」 while keeping the full farming type & location intact.
+func statusPlainPlanHint(_ raw: String) -> String {
+    var s = statusTidyHint(raw)
+    if s.hasPrefix("理智用于基质刷取（") && s.hasSuffix("）") {
+        let loc = String(s.dropFirst("理智用于基质刷取（".count).dropLast())
+        if !loc.isEmpty { return "刷体力 · 基质（\(loc)）" }
+    }
+    if s.hasPrefix("理智用于") {
+        let rest = String(s.dropFirst("理智用于".count)).trimmingCharacters(in: .whitespaces)
+        s = rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+    } else if s.hasPrefix("体力刷") {
+        let rest = String(s.dropFirst("体力刷".count)).trimmingCharacters(in: .whitespaces)
+        s = rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+    } else if s.hasPrefix("理智 ") {
+        let rest = String(s.dropFirst("理智 ".count)).trimmingCharacters(in: .whitespaces)
+        if !rest.hasPrefix("不够") && !rest.hasPrefix("药") {
+            s = rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+        }
+    }
+    return s
 }

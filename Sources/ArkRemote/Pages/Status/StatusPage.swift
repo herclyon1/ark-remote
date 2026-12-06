@@ -27,6 +27,8 @@ struct StatusPage: View {
     /// reference P10 / N9: Calendar's discard confirmation; HIG Action sheets "Use an action sheet — not an alert — to
     /// offer choices related to an intentional action").
     @State var confirm: StatusAsk? = nil
+    /// Whether the 「此刻在干」 subtask checklist inside 「现在在跑」 is expanded (collapsed by default to keep the card crisp).
+    @State var runStepsOpen = false
     /// Android only: bumped every 30 s so 「X 分钟前」 and the 月卡 day count follow the clock (iOS: TimelineView in body).
     @State var tick = 0
     /// Sizes that follow Dynamic Type (HIG Typography; ScaledMetric): the resource icon of a stamina tile, and the
@@ -35,9 +37,11 @@ struct StatusPage: View {
     @ScaledMetric(relativeTo: .body) var dotSide: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) var runPointerH: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) var runPointerW: CGFloat = 20
-    @ScaledMetric(relativeTo: .caption) var runBarH: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption) var runBarH: CGFloat = 9
     @ScaledMetric(relativeTo: .caption) var runThumbOuter: CGFloat = 16
     @ScaledMetric(relativeTo: .caption) var runThumbInner: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) var segDot: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption) var stepIcon: CGFloat = 13
     /// A reselect of the 状态 tab at its root (ContentView.reselect, D39): scroll to the top. Read in body, so the change
     /// redraws this page (Pages/Shell/TabReselect.swift).
     private var reselect: Int { TabReselect.shared.status }
@@ -247,10 +251,15 @@ struct StatusPage: View {
     @ViewBuilder private func activeRunCard(_ run: StatusActiveRun) -> some View {
         let now = Date()
         let color = Self.scriptColor(run.script)
-        let frac = run.progress(at: now)
-        let pct = run.percent(at: now)
+        let segs = run.effectiveSegments
+        let weights = run.segmentWeights(at: now)
+        let activeIdx = run.activeSegmentIndex
+        let activeFrac = run.activeSegmentFraction(at: now)
+        let activePct = run.activeSegmentPercent(at: now)
+        let shiftPct = run.shiftPercent(at: now)
         let qLine = run.queueLine
-        VStack(alignment: .leading, spacing: 6) {
+        let canExpand = !run.steps.isEmpty || segs.count > 1
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label {
                     Text("\(run.name) · \(run.script)").font(.headline)
@@ -258,38 +267,56 @@ struct StatusPage: View {
                     Image(systemName: "play.fill").foregroundStyle(color)
                 }
                 Spacer()
-                Text("\(pct)%").font(.headline).foregroundStyle(color)
+                Text("\(shiftPct)%").font(.headline).foregroundStyle(color)
             }
-            Text(run.stepLine(at: now))
-                .font(.subheadline)
-                .foregroundStyle(.primary)
             if !qLine.isEmpty {
                 Text(qLine)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 1) {
-                GeometryReader { geo in
-                    let tipX = max(runThumbOuter / 2, min(geo.size.width - runThumbOuter / 2, geo.size.width * CGFloat(frac)))
+            // True multi-color proportional timeline bar: done games retain their real actualSec width in solid color,
+            // running game splits solid/tinted at the live vector thumb + triangle pointer, pending games show tinted slices.
+            GeometryReader { geo in
+                let totalW = max(1, geo.size.width)
+                let segGap: CGFloat = segs.count > 1 ? 3 : 0
+                let usableW = max(1, totalW - segGap * CGFloat(max(0, segs.count - 1)))
+                let sumWeight = max(1.0, weights.reduce(0, +))
+                let rawWidths: [CGFloat] = weights.map { max(12, usableW * CGFloat($0 / sumWeight)) }
+                let rawSum = max(1, rawWidths.reduce(0, +))
+                let normWidths: [CGFloat] = rawWidths.map { $0 * usableW / rawSum }
+                let activeStartX: CGFloat = (0..<activeIdx).reduce(0) { acc, i in
+                    acc + (i < normWidths.count ? normWidths[i] : 0) + segGap
+                }
+                let activeW: CGFloat = activeIdx < normWidths.count ? normWidths[activeIdx] : usableW
+                let rawTipX = activeStartX + activeW * CGFloat(activeFrac)
+                let tipX = max(runThumbOuter / 2, min(totalW - runThumbOuter / 2, rawTipX))
+                VStack(alignment: .leading, spacing: 1) {
                     Image(systemName: "arrowtriangle.down.fill")
                         .resizable()
                         .scaledToFit()
                         .foregroundStyle(color)
                         .frame(width: runPointerW, height: runPointerH)
-                        .offset(x: max(0, tipX - runPointerW / 2))
+                        .offset(x: max(0, min(totalW - runPointerW, tipX - runPointerW / 2)))
                         .accessibilityHidden(true)
-                }
-                .frame(height: runPointerH)
-                GeometryReader { geo in
-                    let tipX = max(runThumbOuter / 2, min(geo.size.width - runThumbOuter / 2, geo.size.width * CGFloat(frac)))
-                    let fillW = max(runBarH, min(geo.size.width, tipX))
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(color.opacity(0.18))
-                            .frame(width: geo.size.width, height: runBarH)
-                        Capsule()
-                            .fill(color)
-                            .frame(width: fillW, height: runBarH)
+                        HStack(spacing: segGap) {
+                            ForEach(segs) { seg in
+                                let segColor = Self.scriptColor(seg.script)
+                                let w = seg.order < normWidths.count ? normWidths[seg.order] : usableW
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(seg.status == .done ? segColor : segColor.opacity(0.22))
+                                        .frame(width: w, height: runBarH)
+                                    if seg.status == .running {
+                                        let fillW = max(min(w, runBarH), min(w, w * CGFloat(activeFrac)))
+                                        Capsule()
+                                            .fill(segColor)
+                                            .frame(width: fillW, height: runBarH)
+                                    }
+                                }
+                                .frame(width: w, height: runBarH, alignment: .leading)
+                            }
+                        }
                         ZStack {
                             Circle()
                                 .fill(Color.white)
@@ -300,14 +327,147 @@ struct StatusPage: View {
                         }
                         .offset(x: max(0, tipX - runThumbOuter / 2))
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .frame(width: totalW, height: runThumbOuter, alignment: .leading)
                 }
-                .frame(height: runThumbOuter)
+            }
+            .frame(height: runPointerH + runThumbOuter + 2)
+            // Segment color legend directly under the bar (strictly matching AUTO-MAS queue order).
+            if segs.count > 1 {
+                HStack(spacing: 12) {
+                    ForEach(segs) { seg in
+                        let segColor = Self.scriptColor(seg.script)
+                        HStack(spacing: 4) {
+                            if seg.status == .done {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(segColor)
+                            } else {
+                                Circle()
+                                    .fill(seg.status == .running ? segColor : segColor.opacity(0.35))
+                                    .frame(width: segDot, height: segDot)
+                            }
+                            if seg.status == .done {
+                                Text("\(seg.shortName) \(seg.doneMinutesLabel)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if seg.status == .running {
+                                Text("\(seg.shortName) \(activePct)%")
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(segColor)
+                            } else {
+                                Text(seg.shortName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            // Collapsible 「此刻在干」 action row + full subtask checklist & per-game breakdown.
+            if canExpand {
+                Button {
+                    runStepsOpen.toggle()
+                } label: {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(run.stepLine(at: now))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 3) {
+                            Text(runStepsOpen ? "收起" : "展开")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: runStepsOpen ? "chevron.up" : "chevron.down")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(run.stepLine(at: now))
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+            }
+            if runStepsOpen && canExpand {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(run.steps) { st in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Group {
+                                if st.status == .done {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(color)
+                                } else if st.status == .running {
+                                    Image(systemName: "play.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(color)
+                                } else {
+                                    Circle()
+                                        .fill(Color.secondary.opacity(0.32))
+                                        .frame(width: segDot, height: segDot)
+                                }
+                            }
+                            .frame(width: stepIcon, alignment: .center)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(st.detail.isEmpty ? st.title : "\(st.title) · \(st.detail)")
+                                    .font(.footnote)
+                                    .fontWeight(st.status == .running ? .semibold : .regular)
+                                    .foregroundStyle(st.status == .running ? color : (st.status == .done ? .primary : .secondary))
+                            }
+                            Spacer(minLength: 4)
+                            if st.status == .running {
+                                Text("进行中")
+                                    .font(.caption2)
+                                    .foregroundStyle(color)
+                            } else if st.status == .done && !st.clockText.isEmpty {
+                                Text(st.clockText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if segs.count > 1 {
+                        if !run.steps.isEmpty { Divider() }
+                        ForEach(segs) { seg in
+                            let segColor = Self.scriptColor(seg.script)
+                            let estMins = max(1, Int((Double(seg.estSec) / 60.0).rounded()))
+                            let elMins = max(1, Int((Double(run.elapsedSec(at: now)) / 60.0).rounded()))
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(seg.status == .pending ? segColor.opacity(0.35) : segColor)
+                                    .frame(width: segDot, height: segDot)
+                                Text(seg.name)
+                                    .font(.footnote)
+                                    .fontWeight(seg.status == .running ? .semibold : .regular)
+                                    .foregroundStyle(seg.status == .pending ? .secondary : .primary)
+                                Spacer()
+                                if seg.status == .done {
+                                    Text("已跑完 · 耗时 \(seg.doneMinutesLabel)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else if seg.status == .running {
+                                    Text("运行中 · 已跑 \(elMins) 分 / 预计 \(estMins) 分")
+                                        .font(.caption)
+                                        .foregroundStyle(segColor)
+                                } else {
+                                    Text("待跑 · 预计 \(estMins) 分")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             HStack {
-                Text(run.remainingText(at: now)).font(.footnote).foregroundStyle(.secondary)
+                Text(run.shiftRemainingText(at: now)).font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Text(run.etaText(at: now)).font(.footnote).foregroundStyle(color)
+                Text(run.shiftEtaText(at: now)).font(.footnote).foregroundStyle(color)
             }
             Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
         }

@@ -103,6 +103,71 @@ struct StatusReceipt: Hashable, Identifiable {
     var shownAt: String { atLocal.isEmpty ? at : atLocal }
 }
 
+/// State of one game segment along a shift's unified multi-color timeline bar.
+enum StatusRunSegmentState: String, Hashable {
+    case done
+    case running
+    case pending
+}
+
+/// One ordered game slice on the shift's unified multi-color progress bar (strictly in AUTO-MAS queue order).
+struct StatusRunSegment: Hashable, Identifiable {
+    var order: Int
+    var script: String        // "MAA" | "OK-WW" | "MaaEnd"
+    var name: String          // "明日方舟" | "鸣潮" | "终末地"
+    var status: StatusRunSegmentState
+    var estSec: Int           // estimated duration in seconds (>= 60)
+    var actualSec: Int = 0    // real finished duration in seconds for .done segments
+    var elapsedSec: Int = 0   // elapsed duration sampled for .running/.done
+    var id: String { "\(order)-\(script)" }
+
+    var shortName: String {
+        switch script {
+        case "MAA": return "方舟"
+        case "OK-WW": return "鸣潮"
+        case "MaaEnd": return "终末地"
+        default: return name
+        }
+    }
+
+    /// Timeline duration weight in seconds: done keeps its true actualSec; running stretches if over est; pending uses est.
+    func weightSec(liveElapsed: Int) -> Double {
+        switch status {
+        case .done: return Double(max(60, actualSec > 0 ? actualSec : estSec))
+        case .running: return Double(max(60, max(estSec, liveElapsed)))
+        case .pending: return Double(max(60, estSec))
+        }
+    }
+
+    var doneMinutesLabel: String {
+        let sec = actualSec > 0 ? actualSec : estSec
+        let mins = max(1, Int((Double(sec) / 60.0).rounded()))
+        return "\(mins)分"
+    }
+}
+
+/// State of one subtask inside the collapsible 「此刻在干」 checklist.
+enum StatusRunStepState: String, Hashable {
+    case done
+    case running
+    case pending
+}
+
+/// One subtask row under 「此刻在干」 (parsed from live game logs with unified plain-Chinese wording).
+struct StatusRunStep: Hashable, Identifiable {
+    var order: Int
+    var title: String
+    var status: StatusRunStepState
+    var detail: String = ""
+    var at: Int = 0
+    var id: String { "\(order)-\(title)-\(detail)" }
+
+    var clockText: String {
+        guard at > 0 else { return "" }
+        return formatLocalDate(Date(timeIntervalSince1970: TimeInterval(at)), format: "HH:mm")
+    }
+}
+
 /// Live progress of the script currently running on the machine (from fast COS hb.json `run` or snapshot `run.当前`).
 struct StatusActiveRun: Hashable {
     var script: String        // "MAA" | "MaaEnd" | "OK-WW"
@@ -120,6 +185,22 @@ struct StatusActiveRun: Hashable {
     var stepIdx: Int = 0
     var stepTotal: Int = 0
     var stepAt: Int = 0
+    /// Ordered game segments for the shift's unified multi-color timeline bar.
+    var segments: [StatusRunSegment] = []
+    /// Ordered subtask checklist for the collapsible 「此刻在干」 panel.
+    var steps: [StatusRunStep] = []
+
+    var effectiveSegments: [StatusRunSegment] {
+        if !segments.isEmpty { return segments }
+        return [StatusRunSegment(order: 0, script: script, name: name, status: .running, estSec: max(120, estSec))]
+    }
+
+    var activeSegmentIndex: Int {
+        let segs = effectiveSegments
+        return segs.firstIndex(where: { $0.status == .running })
+            ?? segs.firstIndex(where: { $0.script == script })
+            ?? 0
+    }
 
     func elapsedSec(at now: Date = Date()) -> Int {
         max(0, Int(now.timeIntervalSince1970) - startedAt)
@@ -134,12 +215,67 @@ struct StatusActiveRun: Hashable {
         min(99, max(0, Int((progress(at: now) * 100.0).rounded())))
     }
 
+    func activeSegmentFraction(at now: Date = Date()) -> Double {
+        let segs = effectiveSegments
+        let active = segs[activeSegmentIndex]
+        let el = elapsedSec(at: now)
+        let denom = Double(max(60, max(active.estSec, el)))
+        return min(0.99, max(0.0, Double(el) / denom))
+    }
+
+    func activeSegmentPercent(at now: Date = Date()) -> Int {
+        min(99, max(0, Int((activeSegmentFraction(at: now) * 100.0).rounded())))
+    }
+
+    func segmentWeights(at now: Date = Date()) -> [Double] {
+        let el = elapsedSec(at: now)
+        return effectiveSegments.map { $0.weightSec(liveElapsed: $0.status == .running ? el : 0) }
+    }
+
+    func shiftProgress(at now: Date = Date()) -> Double {
+        let segs = effectiveSegments
+        if segs.count <= 1 { return progress(at: now) }
+        let weights = segmentWeights(at: now)
+        let total = max(1.0, weights.reduce(0, +))
+        var doneW = 0.0
+        for (idx, seg) in segs.enumerated() {
+            if seg.status == .done {
+                doneW += weights[idx]
+            } else if seg.status == .running {
+                doneW += weights[idx] * activeSegmentFraction(at: now)
+            }
+        }
+        return min(0.99, max(0.0, doneW / total))
+    }
+
+    func shiftPercent(at now: Date = Date()) -> Int {
+        min(99, max(0, Int((shiftProgress(at: now) * 100.0).rounded())))
+    }
+
     func remainingSec(at now: Date = Date()) -> Int {
         max(0, max(120, estSec) - elapsedSec(at: now))
     }
 
+    func shiftRemainingSec(at now: Date = Date()) -> Int {
+        let segs = effectiveSegments
+        if segs.count <= 1 { return remainingSec(at: now) }
+        let active = segs[activeSegmentIndex]
+        let activeLeft = max(0, max(60, active.estSec) - elapsedSec(at: now))
+        let pendingSum = segs.filter { $0.status == .pending }.reduce(0) { $0 + max(60, $1.estSec) }
+        return activeLeft + pendingSum
+    }
+
     func etaClock() -> String {
         formatLocalDate(Date(timeIntervalSince1970: TimeInterval(startedAt + max(120, estSec))), format: "HH:mm")
+    }
+
+    func shiftEtaClock(at now: Date = Date()) -> String {
+        let segs = effectiveSegments
+        if segs.count <= 1 { return etaClock() }
+        let active = segs[activeSegmentIndex]
+        let pendingSum = segs.filter { $0.status == .pending }.reduce(0) { $0 + max(60, $1.estSec) }
+        let activeEnd = max(Int(now.timeIntervalSince1970), startedAt + max(60, active.estSec))
+        return formatLocalDate(Date(timeIntervalSince1970: TimeInterval(activeEnd + pendingSum)), format: "HH:mm")
     }
 
     func remainingText(at now: Date = Date()) -> String {
@@ -149,14 +285,30 @@ struct StatusActiveRun: Hashable {
         return mins <= 1 ? "预计还剩不到 1 分钟" : "预计" + statusSpan("还剩", mins)
     }
 
+    func shiftRemainingText(at now: Date = Date()) -> String {
+        let segs = effectiveSegments
+        if segs.count <= 1 { return remainingText(at: now) }
+        let left = shiftRemainingSec(at: now)
+        if left <= 0 { return "已超预计，仍在运行" }
+        let mins = Int((Double(left) / 60.0).rounded(.up))
+        return mins <= 1 ? "整班预计还剩不到 1 分钟" : "整班预计" + statusSpan("还剩", mins)
+    }
+
     func etaText(at now: Date = Date()) -> String {
         let clock = etaClock()
         return remainingSec(at: now) <= 0 ? "原预计 \(clock)" : "预计 \(clock) 完成"
     }
 
-    /// Plain-Chinese summary of what the PC is executing right now (e.g. "正在执行：理智任务 · DS-2（1~10 次） (2/7)").
+    func shiftEtaText(at now: Date = Date()) -> String {
+        let segs = effectiveSegments
+        if segs.count <= 1 { return etaText(at: now) }
+        let clock = shiftEtaClock(at: now)
+        return shiftRemainingSec(at: now) <= 0 ? "原预计 \(clock)" : "整班预计 \(clock) 完成"
+    }
+
+    /// Plain-Chinese summary of what the PC is executing right now (e.g. "此刻在干：刷体力 · DS-2（1~10 次）（2/7）").
     func stepLine(at now: Date = Date()) -> String {
-        if step.isEmpty { return "正在运行，等待最新步骤日志…" }
+        if step.isEmpty { return "此刻在干：正在运行，等待最新日志…" }
         var out = "此刻在干：\(step)"
         if stepIdx > 0 && stepTotal > 0 {
             out += "（\(min(stepIdx, stepTotal))/\(stepTotal)）"
@@ -172,12 +324,12 @@ struct StatusActiveRun: Hashable {
         return out
     }
 
-    /// Queue-level summary when running inside a shift (e.g. "早班 · 第 1/3 个脚本 · 接下来：鸣潮 → 终末地").
+    /// Queue-level summary when running inside a shift (e.g. "早班 · 第 2/3 个脚本").
     var queueLine: String {
         var parts: [String] = []
         if !queue.isEmpty { parts.append(queue) }
         if qIdx > 0 && qTotal > 0 { parts.append("第 \(qIdx)/\(qTotal) 个脚本") }
-        if !qNext.isEmpty { parts.append("接下来：\(qNext.joined(separator: " → "))") }
+        if effectiveSegments.count <= 1 && !qNext.isEmpty { parts.append("接下来：\(qNext.joined(separator: " → "))") }
         return parts.joined(separator: " · ")
     }
 }

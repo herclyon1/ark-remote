@@ -223,28 +223,55 @@ import XCTest
         XCTAssertFalse(pageSrc.contains("▶️"), "progress bar must use vector icon instead of system emoji")
         XCTAssertTrue(pageSrc.contains("arrowtriangle.down.fill"))
 
-        // 2. Live step & queue fields parse cleanly from hb.json.
+        // 2. Live step, 3-color proportional segments (actual_sec for done), and collapsible steps checklist.
         let tNow = nowSec()
         let raw: JSONValue = .object([
-            "script": .string("MAA"),
-            "name": .string("明日方舟"),
-            "started": .int(tNow - 120),
-            "est_sec": .int(600),
+            "script": .string("OK-WW"),
+            "name": .string("鸣潮"),
+            "started": .int(tNow - 300),
+            "est_sec": .int(900),
             "at": .int(tNow - 5),
-            "procs": .array([.string("MAA"), .string("dnplayer")]),
+            "procs": .array([.string("ok-ww")]),
             "queue": .string("早班"),
-            "q_idx": .int(1),
+            "q_idx": .int(2),
             "q_total": .int(3),
-            "q_next": .array([.string("鸣潮"), .string("终末地")]),
-            "step": .string("理智任务 · 正在打 DS-2（1~10 次）"),
+            "q_next": .array([.string("终末地")]),
+            "step": .string("刷体力 · 凝素领域（体力 239）"),
             "step_idx": .int(2),
-            "step_total": .int(7),
+            "step_total": .int(4),
             "step_at": .int(tNow - 10),
+            "segments": .array([
+                .object(["script": .string("MAA"), "name": .string("明日方舟"), "status": .string("done"), "est_sec": .int(480), "actual_sec": .int(720), "elapsed_sec": .int(720)]),
+                .object(["script": .string("OK-WW"), "name": .string("鸣潮"), "status": .string("running"), "est_sec": .int(900), "actual_sec": .int(0), "elapsed_sec": .int(300)]),
+                .object(["script": .string("MaaEnd"), "name": .string("终末地"), "status": .string("pending"), "est_sec": .int(1200), "actual_sec": .int(0), "elapsed_sec": .int(0)]),
+            ]),
+            "steps": .array([
+                .object(["title": .string("启动登录"), "status": .string("done"), "detail": .string(""), "at": .int(tNow - 240)]),
+                .object(["title": .string("刷体力"), "status": .string("running"), "detail": .string("凝素领域（体力 239）"), "at": .int(tNow - 10)]),
+                .object(["title": .string("刷聚落"), "status": .string("pending"), "detail": .string(""), "at": .int(0)]),
+                .object(["title": .string("领奖励"), "status": .string("pending"), "detail": .string(""), "at": .int(0)]),
+            ]),
         ])
         let run = try XCTUnwrap(statusActiveRun(from: raw))
-        XCTAssertEqual(run.stepLine(at: Date(timeIntervalSince1970: TimeInterval(tNow))),
-                       "此刻在干：理智任务 · 正在打 DS-2（1~10 次）（2/7）")
-        XCTAssertEqual(run.queueLine, "早班 · 第 1/3 个脚本 · 接下来：鸣潮 → 终末地")
+        let nowDate = Date(timeIntervalSince1970: TimeInterval(tNow))
+        XCTAssertEqual(run.stepLine(at: nowDate), "此刻在干：刷体力 · 凝素领域（体力 239）（2/4）")
+        XCTAssertEqual(run.queueLine, "早班 · 第 2/3 个脚本")
+        XCTAssertEqual(run.effectiveSegments.map(\.script), ["MAA", "OK-WW", "MaaEnd"], "strictly preserves AUTO-MAS order")
+        XCTAssertEqual(run.segmentWeights(at: nowDate), [720, 900, 1200], "done MAA retains real actual_sec=720")
+        XCTAssertEqual(run.activeSegmentIndex, 1)
+        XCTAssertEqual(run.activeSegmentPercent(at: nowDate), 33)
+        // Overall shift: (720 + 300) / (720 + 900 + 1200) = 1020 / 2820 = 36%
+        XCTAssertEqual(run.shiftPercent(at: nowDate), 36)
+        // Remaining: (900 - 300) + 1200 = 1800s = 30 min
+        XCTAssertEqual(run.shiftRemainingSec(at: nowDate), 1800)
+        XCTAssertEqual(run.steps.map(\.title), ["启动登录", "刷体力", "刷聚落", "领奖励"])
+        XCTAssertEqual(run.steps.map(\.status), [.done, .running, .pending, .pending])
+
+        // Unified plain-Chinese wording on 班次 hints across all 3 games (never drops farming type like 基质/凝素领域/钱币收集).
+        XCTAssertEqual(statusPlainPlanHint("理智 DS-2 (固定)"), "刷体力 · DS-2（固定）")
+        XCTAssertEqual(statusPlainPlanHint("体力刷 凝素领域，出 贝币"), "刷体力 · 凝素领域，出贝币")
+        XCTAssertEqual(statusPlainPlanHint("理智用于 基质刷取（源石研究园）"), "刷体力 · 基质（源石研究园）")
+        XCTAssertEqual(statusPlainPlanHint("理智用于 钱币收集"), "刷体力 · 钱币收集")
 
         // 3. Skipped shift past its due time says 「今天已跳过」 (never 「今天这班已过」 or 「未启用定时」).
         let skippedPast = StatusPlanBlock(time: "21:30", tokyo: "22:30", queueName: "晚班", runsToday: false,
