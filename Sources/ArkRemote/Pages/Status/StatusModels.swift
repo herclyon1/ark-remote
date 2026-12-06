@@ -96,6 +96,49 @@ struct StatusReceipt: Hashable, Identifiable {
     var shownAt: String { atLocal.isEmpty ? at : atLocal }
 }
 
+/// Live progress of the script currently running on the machine (from fast COS hb.json `run` or snapshot `run.当前`).
+struct StatusActiveRun: Hashable {
+    var script: String        // "MAA" | "MaaEnd" | "OK-WW"
+    var name: String          // "明日方舟" | "终末地" | "鸣潮"
+    var startedAt: Int        // unix seconds
+    var estSec: Int           // estimated total duration in seconds (>= 120)
+    var reportedAt: Int       // unix seconds when sampled
+    var procs: [String] = []
+
+    func elapsedSec(at now: Date = Date()) -> Int {
+        max(0, Int(now.timeIntervalSince1970) - startedAt)
+    }
+
+    func progress(at now: Date = Date()) -> Double {
+        let total = Double(max(120, estSec))
+        return min(0.99, max(0.0, Double(elapsedSec(at: now)) / total))
+    }
+
+    func percent(at now: Date = Date()) -> Int {
+        min(99, max(0, Int((progress(at: now) * 100.0).rounded())))
+    }
+
+    func remainingSec(at now: Date = Date()) -> Int {
+        max(0, max(120, estSec) - elapsedSec(at: now))
+    }
+
+    func etaClock() -> String {
+        formatLocalDate(Date(timeIntervalSince1970: TimeInterval(startedAt + max(120, estSec))), format: "HH:mm")
+    }
+
+    func remainingText(at now: Date = Date()) -> String {
+        let left = remainingSec(at: now)
+        if left <= 0 { return "已超预计，仍在运行" }
+        let mins = Int((Double(left) / 60.0).rounded(.up))
+        return mins <= 1 ? "预计还剩不到 1 分钟" : "预计" + statusSpan("还剩", mins)
+    }
+
+    func etaText(at now: Date = Date()) -> String {
+        let clock = etaClock()
+        return remainingSec(at: now) <= 0 ? "原预计 \(clock)" : "预计 \(clock) 完成"
+    }
+}
+
 /// 刷声骸 state from relay.刷声骸.
 struct StatusEchoFarm: Hashable {
     var name: String          // 名字
@@ -233,6 +276,8 @@ struct StatusData {
     var machineOff = false
     // Notices.
     var busy: [String] = []                   // run.在跑的 (only shown while online)
+    var activeRun: StatusActiveRun? = nil     // fast COS hb.json `run` or snapshot `run.当前`
+    var manualShutdownQueue: String? = nil    // relay.补跑完关机.queue when armed
     var echoFarm: StatusEchoFarm?             // relay.刷声骸 when 到 is set
     var configUnreadable = false              // config._错误 → 读不到 AUTO-MAS 的配置
     var configIsStale = false                 // falling back to lastGoodConfig

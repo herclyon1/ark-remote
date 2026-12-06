@@ -593,7 +593,7 @@ enum InventoryCalc {
     }
 
     /// inventory.js endfield(sk).
-    func endfield(_ sk: JSONValue) async -> InventoryGame {
+    func endfield(_ sk: JSONValue, allowRetry: Bool = true, forceRefresh: Bool = false) async -> InventoryGame {
         let sh = shell()
         var g = sh.game
         let needRows = sh.needRows, needGame = sh.needGame
@@ -601,7 +601,7 @@ enum InventoryCalc {
             let efRole = jsStr(sk["efRole"])
             if efRole.isEmpty { throw AppError("密钥串里没有终末地的角色") }
             let server = jsStr(sk["efServer"]).isEmpty ? "1" : jsStr(sk["efServer"])
-            let ts = try await stamina.skRefresh(sk)
+            let ts = try await stamina.skRefresh(sk, force: forceRefresh)
             let d = try await stamina.skGet(sk, ts, "\(Self.zonaiInventory)?roleId=\(encodeURIComponent(efRole))&serverId=\(encodeURIComponent(server))")
             let ugd = d["userGameData"]
             let counts = ugd?["itemCount"]?.object ?? [:]
@@ -619,6 +619,14 @@ enum InventoryCalc {
             held = h
             Self.fill(&g, needRows, needGame, h)
         } catch {
+            let is401 = (error as? SklandHTTPError)?.status == 401 || errorMessage(error).contains("401")
+            if is401 && !forceRefresh {
+                stamina.invalidateSkRefreshCache()
+                return await endfield(sk, allowRetry: allowRetry, forceRefresh: true)
+            }
+            if is401 && allowRetry, let fresh = await stamina.skFreshAfter401(sk) {
+                return await endfield(fresh, allowRetry: false, forceRefresh: true)
+            }
             held = nil
             g.error = errorMessage(error)
         }

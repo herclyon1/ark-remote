@@ -42,6 +42,8 @@ struct StatusTab: View {
                     relay.setStatus(relay.snapAt.map { "状态 \(ago($0))" } ?? "正在读取…", "")
                 }
                 do {
+                    // 先并行读 COS 最新状态（含最新森空岛 cred 与在跑状态）和信箱状态，避免冷启动用旧 cred 打出 401
+                    _ = await relay.readCosState()
                     if let s = try await relay.latestState() {
                         relay.adopt(s)
                         Pending.shared.reconcile()

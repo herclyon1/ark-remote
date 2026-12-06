@@ -61,9 +61,8 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     static let watchRenewMs: Double = 8 * 60 * 1000
     static let confirmMs: Double = 8 * 1000
     /// After a `watch`, read the COS heartbeat again at these moments (ms after the watch went out), stopping at the
-    /// first that counts. The relay rewrites it as soon as the watch arrives, but its PUT took 1.3-8.3 s from the
-    /// machine (2026-10-03 00:37, three in a row), and on ark37 the new object showed up 9-12 s after the App opened.
-    static let hbFollowUpMs: [Double] = [5000, 10000, 15000]
+    /// first that counts. First check at 1.5 s picks up the relay's immediate hb.json write (with live script progress).
+    static let hbFollowUpMs: [Double] = [1500, 4500, 10000]
     /// 「正在确认」 lasts this long instead of confirmMs while the machine keeps its heartbeat on COS, so the line
     /// goes from that straight to 「开机中」 when the last follow-up read lands, with no 「关机」 in between.
     static let confirmCosMs: Double = 16 * 1000
@@ -96,6 +95,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     }
     /// The current verdict (the 「现在在跑」 card follows it).
     var alive = false
+    /// Fast running-script progress delivered via COS hb.json (`run`: {script, name, started, est_sec, eta, procs}).
+    var hbRun: JSONValue? = nil
+    /// Unix seconds of the COS heartbeat that produced `hbRun` (0 = none yet).
+    var hbRunAt = 0
     /// The refresh button's busy state while `ping` runs.
     var busy = false
     /// !document.hidden; the page sets it from scenePhase.
@@ -202,10 +205,15 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         let floor = Double(minAt ?? 0)
         var best = relay.snap
         pingLatest = nil
-        // the state on COS, once (a refresh is one of the three moments it is read: open, refresh, notice)
-        if let s = await relay.cosState(), let sAt = Self.atOf(s), best == nil || sAt > (Self.atOf(best) ?? 0) { best = s }
-        // and the heartbeat on COS, for the live line after the refresh (this one sets its own status)
-        await readCosHb(show: false)
+        // 并行读取 COS 状态与 COS 心跳（~150ms），拿到更新的状态立刻上屏，不再等到 11 秒超时才 adopt
+        async let cosSnapTask = relay.cosState()
+        async let cosHbTask: Void = readCosHb(show: false)
+        let cosSnap = await cosSnapTask
+        await cosHbTask
+        if let s = cosSnap, let sAt = Self.atOf(s), best == nil || sAt > (Self.atOf(best) ?? 0) {
+            best = s
+            if relay.snapAt == nil || sAt > Double(relay.snapAt ?? 0) { relay.adopt(s) }
+        }
 
         // open the stream before sending, so the reply cannot beat the listener
         let es = NtfyStream(topics: cfg.topic, since: "30s") { [weak self] d in
@@ -219,12 +227,20 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             return
         }
 
+        // 中继收到 refresh 后会立刻把最新在跑脚本与进度写入 COS hb.json（零 ntfy 额度）；1.2 秒后单次快读立见进度
+        let quickHb = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.readCosHb(show: false)
+        }
+        defer { quickHb.cancel() }
+
         let t0 = RecKit.mono()
         var resent = false, polled = false
         // a cancelled task (pull to refresh left mid-way) gets no sleep: `try?` returned at once and the loop spun on the
         // main actor for the whole 11 s (edge audit 10)
         while RecKit.mono() - t0 < 11000 && !Task.isCancelled {
-            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { break }   // still say what is known (below)
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { break }   // still say what is known (below)
             if let s = pingLatest, let sAt = Self.atOf(s), best == nil || sAt > (Self.atOf(best) ?? 0) { best = s }
             if let b = best, let bAt = Self.atOf(b), bAt >= floor, relay.serverNowMs() - bAt * 1000 < Self.freshMs,
                relay.snapAt == nil || bAt > Double(relay.snapAt ?? 0) {
@@ -400,11 +416,24 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 lastHb = 0
                 pendingUntil = 0
             }
+            if let atI = safeInt(atS), atI >= hbRunAt {
+                hbRunAt = atI
+                hbRun = nil
+            }
         } else {
             let cosEvery = b["cos_every"]?.strictNumber ?? 30
-            if relay.serverNowMs() - at < cosEvery * 2000 + 30000 && at > lastHb {
+            let isFresh = relay.serverNowMs() - at < cosEvery * 2000 + 30000
+            if isFresh && at > lastHb {
                 lastHb = at
                 if let n = safeInt(b["every"]?.strictNumber), n > 0 { hbEvery = n }
+            }
+            if isFresh, let atI = safeInt(atS), atI >= hbRunAt {
+                hbRunAt = atI
+                if let r = b["run"], r["script"]?.truthy == true {
+                    hbRun = r
+                } else {
+                    hbRun = nil
+                }
             }
         }
         if show { updateLive() }
@@ -460,6 +489,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 if t >= lastHb {
                     lastHb = 0
                     pendingUntil = 0
+                    hbRun = nil
                 }
             } else {
                 lastHb = max(lastHb, t)
@@ -528,6 +558,8 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         LastGoodStore.clearAll()
         lastHb = 0
         hbSeen = 0
+        hbRun = nil
+        hbRunAt = 0
         cosHbSeen = false
         UserDefaults.standard.removeObject(forKey: Self.hbSeenKey)
     }
@@ -549,9 +581,11 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 self.updateLive()
             }
         }
-        await probeHb()
-        guard foreground else { stopLive(); return }
-        await readCosHb(show: false)   // after probeHb, which sets lastHb from ntfy's last 90 s
+        // 并行读取 COS 最新状态、ntfy 心跳与 COS 心跳（含当前在跑脚本进度），首屏秒出在线与进度
+        async let hbProbeTask: Void = probeHb()
+        async let cosHbTask: Void = readCosHb(show: false)
+        await hbProbeTask
+        await cosHbTask
         guard foreground else { stopLive(); return }
         updateLive()
         askWatch()

@@ -9,6 +9,10 @@ struct StatusAsk: Equatable {
     var destructive = false
     var body: JSONValue
     var okText: String
+    /// Optional second action in the same confirmationDialog (e.g. run_now with shutdown_after: true).
+    var altOk: String? = nil
+    var altBody: JSONValue? = nil
+    var altOkText: String? = nil
     /// Set for a switch: the change goes into Pending under this key once it is sent.
     var pendingKey: String? = nil
     var pendingEdit: PendingEdit? = nil
@@ -17,6 +21,14 @@ struct StatusAsk: Equatable {
     var single = false
     /// The button the confirmation belongs to (the request's action): its dialog is drawn from that button.
     var anchor = ""
+
+    /// Copy targeting the secondary confirmation action (`altBody` / `altOkText`).
+    func withAlt() -> StatusAsk {
+        var copy = self
+        if let b = altBody { copy.body = b }
+        if let t = altOkText { copy.okText = t }
+        return copy
+    }
 
     /// A one-button notice in the same alert (view.js ask(title, text, "好", false, { single: true })).
     static func notice(_ title: String, _ message: String) -> StatusAsk {
@@ -63,11 +75,15 @@ enum StatusCommands {
             return StatusAsk(
                 title: "现在跑一趟？",
                 message: "\(queue)现在多跑一趟，会花掉理智和波片。" + (data.machineOff ? "机器 12 小时内没开机就作废。" : ""),
-                ok: "跑一趟",
+                ok: "只跑一趟（不关机）",
                 body: .object(["action": .string("run_now"), "confirmed": .bool(true), "queue": .string(queue)]),
                 // the mailbox keeps a message 12 hours (ntfy.sh's cache; Pending.swift isStale) and nothing tracks a one-shot
                 // order: 「下次开机跑」 promised a run that a machine off longer never got (edge audit 23)
-                okText: "已派：现在跑一趟", anchor: "run_now")   // view.js:1215
+                okText: "已派：现在跑一趟（不关机）",
+                altOk: "补跑一趟，跑完自动关机",
+                altBody: .object(["action": .string("run_now"), "confirmed": .bool(true), "queue": .string(queue), "shutdown_after": .bool(true)]),
+                altOkText: "已派：补跑一趟，跑完自动关机",
+                anchor: "run_now")   // view.js:1215
         }
         a.refresh = { Task { await Live.shared.ping() } }
         a.stopAll = {

@@ -61,6 +61,15 @@ import SwiftUI
             _ = await StaminaStore.shared.refresh(force: false)
         }
 
+        // 森空岛 HTTP 401 自愈：立刻回拉 COS 最新 state.json 换取更新后的 cred 并重试一次
+        StaminaStore.shared.onAuth401 = {
+            let before = StaminaStore.shared.tokens?["sk"]?["cred"]?.jsString ?? ""
+            _ = await Relay.shared.readCosState()
+            guard let sk = StaminaStore.shared.tokens?["sk"], sk.truthy else { return nil }
+            let after = sk["cred"]?.jsString ?? ""
+            return (!after.isEmpty && after != before) ? sk : nil
+        }
+
         // view.js render() on a newer state
         Relay.shared.onNewSnapshot = { snap in
             if StaminaStore.shared.fromSnapshot(snap) {

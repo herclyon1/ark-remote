@@ -71,6 +71,14 @@ struct SkTokenSkew: Sendable {
     let skew: Int
 }
 
+/// Non-2xx response from 森空岛 with status code and parsed JSON code/message when available.
+struct SklandHTTPError: LocalizedError, Sendable {
+    let status: Int
+    let code: Int?
+    let detail: String
+    var errorDescription: String? { detail }
+}
+
 /// JS `x || ""` for a string field.
 func jsStr(_ v: JSONValue?) -> String {
     guard let v, v.truthy else { return "" }
@@ -165,6 +173,12 @@ func stampFrom(_ epoch: Double?) -> String {
     @ObservationIgnored var fetch: (String, String, [String: String], Data?, Bool) async throws -> (Data, Int) = {
         try await httpFetch($0, method: $1, headers: $2, body: $3, noStore: $4)
     }
+    /// Called once on 森空岛 HTTP 401 to pull a fresher session from COS state.json (wired in AppGlue); returns the new sk or nil.
+    @ObservationIgnored var onAuth401: (@MainActor () async -> JSONValue?)? = nil
+    /// Coalesces concurrent /web/v1/auth/refresh calls (StaminaStore + InventoryStore) so one never invalidates the other's signing token.
+    @ObservationIgnored private var inflightRefresh: (cred: String, task: Task<SkTokenSkew, Error>)? = nil
+    @ObservationIgnored private var lastRefresh: (cred: String, ts: SkTokenSkew, at: Double)? = nil
+    static let refreshReuseMs: Double = 30 * 1000
     /// The reading on screen is the stored one from an earlier open.
     var cached = false
 
@@ -269,11 +283,24 @@ func stampFrom(_ epoch: Double?) -> String {
             return false
         }
         saveTokens(merged(cur, "sk", sk))
+        invalidateSkRefreshCache()
         return true
+    }
+
+    func invalidateSkRefreshCache() {
+        lastRefresh = nil
+        inflightRefresh = nil
+    }
+
+    func skFreshAfter401(_ oldSk: JSONValue) async -> JSONValue? {
+        invalidateSkRefreshCache()
+        guard let fresh = await onAuth401?(), fresh.truthy else { return nil }
+        return fresh
     }
 
     func clear() {
         gen += 1
+        invalidateSkRefreshCache()
         tokens = nil
         data = nil
         cached = false
@@ -292,24 +319,59 @@ func stampFrom(_ epoch: Double?) -> String {
 
     // MARK: 森空岛
 
-    func skRefresh(_ sk: JSONValue) async throws -> SkTokenSkew {
-        let (body, status) = try await fetch("\(Self.zonai)/web/v1/auth/refresh", "GET",
-                                             ["cred": jsStr(sk["cred"]), "dId": jsStr(sk["dId"])], nil, false)
-        guard (200..<300).contains(status) else { throw AppError("森空岛 HTTP \(status)") }
-        let j = try JSONValue.parse(body)
-        if let code = j["code"], code != .int(0) {
-            throw AppError("森空岛刷新失败：" + (j["message"].map { $0.truthy ? $0.jsString : code.jsString } ?? code.jsString))
+    private static func skHTTPCheck(_ body: Data, _ status: Int) throws {
+        guard (200..<300).contains(status) else {
+            let j = try? JSONValue.parse(body)
+            let msg = j?["message"]?.truthy == true ? j!["message"]!.jsString : ""
+            let code = j?["code"].flatMap { safeInt($0.strictNumber) }
+            let detail = msg.isEmpty ? "森空岛 HTTP \(status)" : "森空岛 HTTP \(status)（\(msg)）"
+            throw SklandHTTPError(status: status, code: code, detail: detail)
         }
-        var skew = 0
-        if let t = j["timestamp"], t.truthy, let ts = t.strictNumber, let ti = safeInt(ts) { skew = ti - nowSec() }
-        let old = jsStr(sk["token"])
-        let token = jsStr(j["data"]?["token"]).isEmpty ? old : jsStr(j["data"]?["token"])
-        if token != old && readGen == gen {
-            var s = sk.object ?? [:]
-            s["token"] = .string(token)
-            saveTokens(merged(tokens, "sk", .object(s)))
+    }
+
+    private static func is401(_ error: Error) -> Bool {
+        if let e = error as? SklandHTTPError { return e.status == 401 }
+        return errorMessage(error).contains("401")
+    }
+
+    func skRefresh(_ sk: JSONValue, force: Bool = false) async throws -> SkTokenSkew {
+        let cred = jsStr(sk["cred"])
+        if !force, let c = lastRefresh, c.cred == cred, RecKit.mono() - c.at < Self.refreshReuseMs {
+            return c.ts
         }
-        return SkTokenSkew(token: token, skew: skew)
+        if !force, let cur = inflightRefresh, cur.cred == cred {
+            return try await cur.task.value
+        }
+        let capturedGen = gen
+        let task = Task<SkTokenSkew, Error> { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            let (body, status) = try await self.fetch("\(Self.zonai)/web/v1/auth/refresh", "GET",
+                                                      ["cred": cred, "dId": jsStr(sk["dId"])], nil, true)
+            try Self.skHTTPCheck(body, status)
+            let j = try JSONValue.parse(body)
+            if let code = j["code"], code != .int(0) {
+                throw AppError("森空岛刷新失败：" + (j["message"].map { $0.truthy ? $0.jsString : code.jsString } ?? code.jsString))
+            }
+            var skew = 0
+            if let t = j["timestamp"], t.truthy, let ts = t.strictNumber, let ti = safeInt(ts) { skew = ti - nowSec() }
+            let old = jsStr(sk["token"])
+            let token = jsStr(j["data"]?["token"]).isEmpty ? old : jsStr(j["data"]?["token"])
+            if token != old && capturedGen == self.gen && self.readGen == self.gen {
+                var s = sk.object ?? [:]
+                s["token"] = .string(token)
+                self.saveTokens(self.merged(self.tokens, "sk", .object(s)))
+            }
+            let res = SkTokenSkew(token: token, skew: skew)
+            if capturedGen == self.gen {
+                self.lastRefresh = (cred: cred, ts: res, at: RecKit.mono())
+            }
+            return res
+        }
+        inflightRefresh = (cred: cred, task: task)
+        defer {
+            if inflightRefresh?.cred == cred { inflightRefresh = nil }
+        }
+        return try await task.value
     }
 
     /// A signed GET; `path` carries its own query, already encoded.
@@ -322,8 +384,8 @@ func stampFrom(_ epoch: Double?) -> String {
         let secret = pathname + query + stamp + caJSON
         let sign = Hash.md5Hex(Array(Hash.hmacSHA256Hex(key: Array(ts.token.utf8), message: Array(secret.utf8)).utf8))
         let headers = ["cred": jsStr(sk["cred"]), "sign": sign, "platform": "3", "timestamp": stamp, "dId": dId, "vName": "1.0.0"]
-        let (body, status) = try await fetch(Self.zonai + path, "GET", headers, nil, false)
-        guard (200..<300).contains(status) else { throw AppError("森空岛 HTTP \(status)") }
+        let (body, status) = try await fetch(Self.zonai + path, "GET", headers, nil, true)
+        try Self.skHTTPCheck(body, status)
         let j = try JSONValue.parse(body)
         if let code = j["code"], code != .int(0) {
             throw AppError((j["message"]?.truthy == true ? j["message"]!.jsString : nil) ?? ("code " + code.jsString))
@@ -332,26 +394,50 @@ func stampFrom(_ epoch: Double?) -> String {
         return .object([:])
     }
 
-    func skland(_ sk: JSONValue) async -> (GameStamina, GameStamina) {
-        let ts: SkTokenSkew
+    func skland(_ sk: JSONValue, allowRetry: Bool = true) async -> (GameStamina, GameStamina) {
+        var ts: SkTokenSkew
         do { ts = try await skRefresh(sk) } catch {
+            if allowRetry, Self.is401(error), let fresh = await skFreshAfter401(sk) {
+                return await skland(fresh, allowRetry: false)
+            }
             let e = GameStamina(error: Live.why(error))
             return (e, e)
         }
+        func signedGet(_ path: String) async throws -> JSONValue {
+            do {
+                return try await skGet(sk, ts, path)
+            } catch {
+                guard Self.is401(error) else { throw error }
+                // 签名 token 刚被并发/远端刷新轮换时，强制重拉一次 /auth/refresh 再重试本接口
+                invalidateSkRefreshCache()
+                ts = try await skRefresh(sk, force: true)
+                return try await skGet(sk, ts, path)
+            }
+        }
         var ark: GameStamina
+        var hit401 = false
         do {
             guard sk["uid"]?.truthy == true else { throw AppError("密钥串里没有明日方舟的 uid") }
-            let d = try await skGet(sk, ts, "/api/v1/game/player/info?uid=\(encodeURIComponent(jsStr(sk["uid"])))")
+            let d = try await signedGet("/api/v1/game/player/info?uid=\(encodeURIComponent(jsStr(sk["uid"])))")
             let ap = d["status"]?["ap"] ?? .object([:])
             ark = Self.arknightsLive(ap, nowSec: Double(nowSec() + ts.skew))
-        } catch { ark = GameStamina(error: Live.why(error)) }
+        } catch {
+            if Self.is401(error) { hit401 = true }
+            ark = GameStamina(error: Live.why(error))
+        }
         var ef: GameStamina
         do {
             guard sk["efRole"]?.truthy == true else { throw AppError("密钥串里没有终末地的角色") }
             let server = jsStr(sk["efServer"]).isEmpty ? "1" : jsStr(sk["efServer"])
-            let d = try await skGet(sk, ts, "/api/v1/game/endfield/card/detail?roleId=\(encodeURIComponent(jsStr(sk["efRole"])))&serverId=\(encodeURIComponent(server))")
+            let d = try await signedGet("/api/v1/game/endfield/card/detail?roleId=\(encodeURIComponent(jsStr(sk["efRole"])))&serverId=\(encodeURIComponent(server))")
             ef = Self.endfieldFromDungeon(d["detail"]?["dungeon"] ?? .object([:]))
-        } catch { ef = GameStamina(error: Live.why(error)) }
+        } catch {
+            if Self.is401(error) { hit401 = true }
+            ef = GameStamina(error: Live.why(error))
+        }
+        if hit401, allowRetry, let fresh = await skFreshAfter401(sk) {
+            return await skland(fresh, allowRetry: false)
+        }
         return (ark, ef)
     }
 

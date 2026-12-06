@@ -33,6 +33,8 @@ struct StatusPage: View {
     /// Android-only machine dot (no computer symbol in skip-ui's Material table, Components/Image.swift).
     @ScaledMetric(relativeTo: .title2) var resIcon: CGFloat = 30
     @ScaledMetric(relativeTo: .body) var dotSide: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) var runPointerH: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption) var runPointerW: CGFloat = 18
     /// A reselect of the 状态 tab at its root (ContentView.reselect, D39): scroll to the top. Read in body, so the change
     /// redraws this page (Pages/Shell/TabReselect.swift).
     private var reselect: Int { TabReselect.shared.status }
@@ -41,15 +43,15 @@ struct StatusPage: View {
         #if os(Android)
         // skip-ui's TimelineView is commented out (Animation/Timeline.swift:3) and skip-fuse-ui has none
         page.task {
-            let wait = 30.0
             while !Task.isCancelled {
+                let wait = ((live?().activeRun ?? data.activeRun) != nil) ? 2.0 : 30.0
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 tick &+= 1
             }
         }
         #else
-        // 「X 分钟前」 and the 月卡 day count are redrawn every 30 s by the system's schedule, not a timer of ours
-        TimelineView(.periodic(from: .now, by: 30)) { _ in page }
+        // 「X 分钟前」 and the 月卡 day count are redrawn by the system's schedule; 2 s while a script progress bar is live
+        TimelineView(.periodic(from: .now, by: data.activeRun != nil ? 2 : 30)) { _ in page }
         #endif
     }
 
@@ -229,12 +231,72 @@ struct StatusPage: View {
 
     // MARK: notices
 
+    /// Distinct native colour per game script so MAA / MaaEnd / OK-WW are unmistakable on the live progress bar.
+    static func scriptColor(_ script: String) -> Color {
+        switch script {
+        case "MAA": return Color.blue
+        case "MaaEnd": return Color.orange
+        case "OK-WW": return Color.purple
+        default: return Color.accentColor
+        }
+    }
+
+    @ViewBuilder private func activeRunCard(_ run: StatusActiveRun) -> some View {
+        let now = Date()
+        let color = Self.scriptColor(run.script)
+        let frac = run.progress(at: now)
+        let pct = run.percent(at: now)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label {
+                    Text("\(run.name) · \(run.script)").font(.headline)
+                } icon: {
+                    Image(systemName: "play.fill").foregroundStyle(color)
+                }
+                Spacer()
+                Text("\(pct)%").font(.headline).foregroundStyle(color)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                GeometryReader { geo in
+                    let w = max(0, geo.size.width - runPointerW)
+                    let x = max(0, min(w, geo.size.width * CGFloat(frac) - runPointerW / 2))
+                    Text("▶️")
+                        .font(.caption)
+                        .foregroundStyle(color)
+                        .offset(x: x)
+                        .accessibilityHidden(true)
+                }
+                .frame(height: runPointerH)
+                ProgressView(value: frac)
+                    .tint(color)
+            }
+            HStack {
+                Text(run.remainingText(at: now)).font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Text(run.etaText(at: now)).font(.footnote).foregroundStyle(color)
+            }
+            Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private var notices: some View {
-        listSection("status-busy", if: !data.busy.isEmpty && data.online) {
+        listSection("status-busy", if: data.online && (data.activeRun != nil || !data.busy.isEmpty)) {
             Section("现在在跑") {
+                if let run = data.activeRun {
+                    activeRunCard(run)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(data.busy.joined(separator: "、"))
+                        Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        listSection("status-manual-shutdown", ifLet: data.manualShutdownQueue) { q in
+            Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(data.busy.joined(separator: "、"))
-                    Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
+                    Text("已约定：补跑「\(q)」完后自动关机").font(.subheadline)
+                    Text("如临时不想关机，在下方打开「下次跑完不关机」即可取消").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
@@ -807,6 +869,9 @@ struct StatusAsking: ViewModifier {
                                                      set: { if !$0, ask?.anchor == anchor { ask = nil } }),
                                 titleVisibility: .visible, presenting: mine ?? last) { a in
                 Button(a.ok, role: a.destructive ? .destructive : nil) { confirm(a) }
+                if let alt = a.altOk, a.altBody != nil {
+                    Button(alt) { confirm(a.withAlt()) }
+                }
                 Button("取消", role: .cancel) {}
             } message: { a in
                 Text(a.message)

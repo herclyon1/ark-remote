@@ -42,6 +42,17 @@ func statusWhenFull(_ stamp: String?) -> String {
     return "\(name) \(parts[1]) 回满"
 }
 
+/// Parses `hb.json.run` or `snap.run.当前` into a `StatusActiveRun` when valid.
+func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
+    guard let raw, let script = raw["script"]?.string, !script.isEmpty else { return nil }
+    let name = raw["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? (StatusData.ownerName[script] ?? script)
+    guard let started = safeInt(raw["started"]?.strictNumber), started > 0 else { return nil }
+    let est = max(120, safeInt(raw["est_sec"]?.strictNumber) ?? 600)
+    let at = safeInt(raw["at"]?.strictNumber) ?? started
+    let procs = (raw["procs"]?.array ?? []).compactMap { $0.string }.map { statusProcName[$0] ?? $0 }
+    return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs)
+}
+
 /// The switch ids, as in view.js / schema.js.
 enum StatusSwitchID {
     static let skipShutdown = "relay|skip_shutdown"
@@ -95,11 +106,27 @@ extension StatusData {
         // after the machine was off. Its names are exe names (config.py:401-413, .exe dropped by snapshot.py:181): shown as
         // the games and scripts they are.
         let fresh = relay.snapAt.map { relay.serverNowMs() - Double($0) * 1000 < Live.freshMs } ?? false   // ntfy's clock (edge audit 3)
-        if live.alive && fresh {
-            for n in (snap?["run"]?["在跑的"]?.array ?? []).compactMap({ $0.string }) {
-                let name = statusProcName[n] ?? n
-                if !d.busy.contains(name) { d.busy.append(name) }
+        let snapAt = relay.snapAt ?? 0
+        if live.alive {
+            if live.hbRunAt >= snapAt && live.hbRunAt > 0 {
+                // COS hb.json 比 state.json 更新或同步：秒级采信当前在跑脚本与进度，跑完即刻清空陈旧在跑列表
+                d.activeRun = statusActiveRun(from: live.hbRun)
+                if let run = d.activeRun {
+                    d.busy = run.procs.isEmpty ? ["\(run.name)（\(run.script)）"] : run.procs
+                }
+            } else if fresh {
+                d.activeRun = statusActiveRun(from: snap?["run"]?["当前"])
+                for n in (snap?["run"]?["在跑的"]?.array ?? []).compactMap({ $0.string }) {
+                    let name = statusProcName[n] ?? n
+                    if !d.busy.contains(name) { d.busy.append(name) }
+                }
+                if d.busy.isEmpty, let run = d.activeRun {
+                    d.busy = run.procs.isEmpty ? ["\(run.name)（\(run.script)）"] : run.procs
+                }
             }
+        }
+        if let msq = relayObj?["补跑完关机"]?["queue"]?.string, !msq.isEmpty {
+            d.manualShutdownQueue = msq
         }
         if let ef = relayObj?["刷声骸"], let until = ef["到"]?.string, !until.isEmpty {
             let from = ef["从"]?.string ?? ""
