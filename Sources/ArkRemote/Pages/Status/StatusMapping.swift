@@ -53,6 +53,14 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
     return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs)
 }
 
+/// Canonicalizes legacy queue aliases to current queue names (relay config.py ALIASES).
+func statusCanonicalQueue(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s == "新队列" { return "早班" }
+    if s == "Evening-MAA" { return "晚班" }
+    return s.isEmpty ? "早班" : s
+}
+
 /// The switch ids, as in view.js / schema.js.
 enum StatusSwitchID {
     static let skipShutdown = "relay|skip_shutdown"
@@ -165,6 +173,27 @@ extension StatusData {
         // view.js:232-233: 「今天跳过队列」 is a list (中继 09-30); older snapshots carry one name in 「今天跳过」
         let skipList = relayObj?["今天跳过队列"]?.array
         let skipped = skipList.map { $0.map { $0.jsString } } ?? ((relayObj?["今天跳过"]?.jsString).map { $0.isEmpty ? [] : [$0] } ?? [])
+        // 合并信箱里在最近一次快照之后、尚未被开机消费的外部指令（如 Mac 端 order-now.sh 下的 skip_today/unskip_today/skip_shutdown），
+        // 避免关机期间 Mac 已经下发跳过但 App 仍按关机前旧快照显示「今天跑」
+        let todayBeijing = statusBeijingToday()
+        var extSkip: [String: (runsToday: Bool, ts: Int)] = [:]
+        var extSkipShutdown: (on: Bool, ts: Int)? = nil
+        for qc in relay.queuedCmds where qc.ts > snapAt {
+            let act = qc.body["action"]?.string ?? ""
+            if act == "skip_today" {
+                let day = qc.body["day"]?.string ?? ""
+                if day.isEmpty || day == todayBeijing {
+                    let qn = statusCanonicalQueue(qc.body["queue"]?.string ?? "早班")
+                    extSkip[qn] = (false, qc.ts)
+                }
+            } else if act == "unskip_today" {
+                let qn = statusCanonicalQueue(qc.body["queue"]?.string ?? "早班")
+                extSkip[qn] = (true, qc.ts)
+            } else if act == "skip_shutdown" {
+                let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
+                extSkipShutdown = (!off, qc.ts)
+            }
+        }
         var blocks: [StatusPlanBlock] = []
         var foot: [String] = []
         for raw in planText.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -216,7 +245,16 @@ extension StatusData {
                 let on = !skipped.contains(q.name)
                 if record { pending.liveVals[id] = .bool(on) }
                 blocks[i].queueName = q.name
-                blocks[i].runsToday = pending.shownValue(for: id)?.truthy ?? on
+                if let localShown = pending.shownValue(for: id)?.truthy {
+                    blocks[i].runsToday = localShown
+                } else if let ext = extSkip[q.name], ext.runsToday != on {
+                    blocks[i].runsToday = ext.runsToday
+                    if tag(pending, id) == nil {
+                        d.switchTags[id] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · 开机生效", again: false)
+                    }
+                } else {
+                    blocks[i].runsToday = on
+                }
                 if let t = tag(pending, id) { d.switchTags[id] = t }
             }
         }
@@ -338,9 +376,13 @@ extension StatusData {
                 d.receipts[i].note = "机器现在：\(q)今天\(skipped.contains(q) ? "不跑" : "跑")"
             }
         }
-        // view.js:439-440 nowRow: what each shift does today, while a skip is in play
-        if (skipToday || !skipped.isEmpty) && !d.queues.isEmpty {
-            d.todayActual = d.queues.map { "\($0.name) \(skipped.contains($0.name) ? "不跑" : "跑")" }.joined(separator: " · ")
+        // view.js:439-440 nowRow: what each shift does today, while a skip is in play (including queued external skip_today)
+        var effectiveSkipped = Set(skipped)
+        for (qn, ext) in extSkip {
+            if ext.runsToday { effectiveSkipped.remove(qn) } else { effectiveSkipped.insert(qn) }
+        }
+        if (skipToday || !effectiveSkipped.isEmpty) && !d.queues.isEmpty {
+            d.todayActual = d.queues.map { "\($0.name) \(effectiveSkipped.contains($0.name) ? "不跑" : "跑")" }.joined(separator: " · ")
         }
         // the 回执 page groups by the phone's day (shownAt), so today's group is the phone's today
         let md = Calendar.current.dateComponents([.month, .day], from: Date())
@@ -374,7 +416,16 @@ extension StatusData {
         // 机器 switches (relayRow): value = relay[key]; shown value = the sent one while it waits
         let skipLive = relayObj?["下次别关机"]?.truthy ?? false
         if record { pending.liveVals[StatusSwitchID.skipShutdown] = .bool(skipLive) }
-        d.skipShutdown = pending.shownValue(for: StatusSwitchID.skipShutdown)?.truthy ?? skipLive
+        if let localShown = pending.shownValue(for: StatusSwitchID.skipShutdown)?.truthy {
+            d.skipShutdown = localShown
+        } else if let ext = extSkipShutdown, ext.on != skipLive {
+            d.skipShutdown = ext.on
+            if tag(pending, StatusSwitchID.skipShutdown) == nil {
+                d.switchTags[StatusSwitchID.skipShutdown] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · 开机生效", again: false)
+            }
+        } else {
+            d.skipShutdown = skipLive
+        }
         let dbg = relayObj?["调试模式"]
         let dbgLive = dbg?.truthy ?? false
         if record { pending.liveVals[StatusSwitchID.debugMode] = .bool(dbgLive) }

@@ -511,6 +511,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             return
         }
         guard let text = d["message"]?.string, let m = try? JSONValue.parse(text) else { return }
+        if let qc = Relay.parseCmdEnvelope(d, pin: cfg.pin) {
+            relay.noteQueuedCmd(qc)
+            return
+        }
         guard m["kind"]?.string == "state", m["pin"]?.jsString == cfg.pin else { return }
         // a state too big for one message comes as gzp slices (phone.py:93-112 pack_chunks: same sid, own i of n), as
         // the ping stream and latestState already join them; only a complete set is adopted. Before, every slice failed
@@ -551,6 +555,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// a receipt, and its last beat is not this machine's (edge audit 6).
     func mailboxChanged() {
         relay.snap = nil
+        relay.queuedCmds = []
         relay.saveCache()
         relay.pinScan = PinScan()
         relay.cosPinBad = false

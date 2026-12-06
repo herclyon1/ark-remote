@@ -450,6 +450,13 @@ private final class CosResultBox: @unchecked Sendable {
     }
 }
 
+/// A command envelope observed on the ntfy topic (e.g. sent by Mac order-now.sh while the machine is off)
+/// so the App can reflect queued switches (`skip_today` / `unskip_today` / `skip_shutdown`) before boot.
+struct QueuedCmd: Equatable, Sendable {
+    let ts: Int
+    let body: JSONValue
+}
+
 /// The relay mailbox plus the page state net.js depends on.
 @MainActor @Observable final class Relay {
     static let shared = Relay()
@@ -461,6 +468,8 @@ private final class CosResultBox: @unchecked Sendable {
     var config: RelayConfig?
     /// view.js `snap`: the newest state the machine reported (the unwrapped body).
     var snap: JSONValue?
+    /// PIN-matched command envelopes read from the ntfy topic (Mac order-now.sh / other devices) newer than `snapAt`.
+    var queuedCmds: [QueuedCmd] = []
     /// view.js setStatus(text, state): the status line and its dot ("on" / "off" / "").
     var statusText = ""
     var statusState = ""
@@ -537,9 +546,26 @@ private final class CosResultBox: @unchecked Sendable {
         guard let s, let at = s["at"]?.strictNumber else { return false }
         if let cur = snapAt, Double(cur) >= at { return false }
         snap = s
+        if let atI = safeInt(at) { queuedCmds.removeAll { $0.ts <= atI } }
         saveCache()
         onNewSnapshot?(s)
         return true
+    }
+
+    nonisolated static func parseCmdEnvelope(_ e: JSONValue, pin: String) -> QueuedCmd? {
+        guard let m = envelope(e), m["kind"]?.string == "cmd", m["pin"]?.jsString == pin,
+              let body = try? unwrap(m) else { return nil }
+        let ts = safeInt(m["ts"]?.strictNumber) ?? safeInt(e["time"]?.strictNumber) ?? 0
+        guard ts > 0 else { return nil }
+        return QueuedCmd(ts: ts, body: body)
+    }
+
+    func noteQueuedCmd(_ cmd: QueuedCmd) {
+        if let cur = snapAt, cmd.ts <= cur { return }
+        if !queuedCmds.contains(cmd) {
+            queuedCmds.append(cmd)
+            if queuedCmds.count > 64 { queuedCmds.removeFirst(queuedCmds.count - 64) }
+        }
     }
 
     func setStatus(_ text: String, _ state: String) {
@@ -1050,6 +1076,8 @@ private final class CosResultBox: @unchecked Sendable {
         let msgs = try await readMessages(since: since)
         pinScan = PinScan()
         chunkBox.removeAll()
+        let curAt = snapAt ?? 0
+        queuedCmds = msgs.compactMap { Self.parseCmdEnvelope($0, pin: cfg.pin) }.filter { $0.ts > curAt }
         for e in msgs.reversed() {
             guard let m = Self.envelope(e), m["kind"]?.string == "state" else { continue }
             pinScan.seen += 1

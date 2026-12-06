@@ -175,4 +175,44 @@ import XCTest
         XCTAssertEqual(alt?.body["shutdown_after"]?.bool, true)
         XCTAssertEqual(alt?.okText, "已派：补跑一趟，跑完自动关机")
     }
+
+    func testExternalQueuedSkipTodayReflectedBeforeMachineBoots() {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        let r = Relay()
+        r.config = RelayConfig(topic: "t", pin: "1234")
+        let snapTs = nowSec() - 3600
+        r.snap = .object([
+            "at": .int(snapTs),
+            "queues": .array([
+                .object(["名": .string("早班"), "定时": .bool(true), "脚本": .array([.string("MAA"), .string("MaaEnd"), .string("OK-WW")]), "时刻": .array([.string("09:00")])]),
+                .object(["名": .string("晚班"), "定时": .bool(true), "脚本": .array([.string("MAA")]), "时刻": .array([.string("21:30")])]),
+            ]),
+            "plan": .string("🕘 09:00　东京 10:00\n▸ 明日方舟\n▸ 终末地\n▸ 鸣潮\n🕘 21:30　东京 22:30\n▸ 明日方舟"),
+            "relay": .object(["今天跳过队列": .array([]), "下次别关机": .bool(false)]),
+        ])
+        // Simulate Mac order-now.sh sending skip_today for 晚班 while machine is off.
+        let cmdEnv = Relay.commandEnvelope(pin: "1234", ts: snapTs + 1200, cmdId: "c1",
+                                           body: .object(["action": .string("skip_today"), "queue": .string("晚班"), "day": .string(statusBeijingToday())]))
+        let ntfyEvent: JSONValue = .object(["event": .string("message"), "time": .int(snapTs + 1200), "message": .string(cmdEnv.encodedString())])
+        let parsed = Relay.parseCmdEnvelope(ntfyEvent, pin: "1234")
+        XCTAssertNotNil(parsed)
+        if let parsed { r.noteQueuedCmd(parsed) }
+
+        let d = StatusData.from(relay: r, live: Live(relay: r), stamina: StaminaStore(), pending: Pending(relay: r),
+                                currentQueue: "晚班", estopAt: 0)
+        let evening = d.plan.first { $0.queueName == "晚班" }
+        XCTAssertEqual(evening?.runsToday, false)
+        XCTAssertEqual(d.todayActual, "早班 跑 · 晚班 不跑")
+        if case .sent(let text, let again)? = d.switchTags[StatusSwitchID.queue("晚班")] {
+            XCTAssertTrue(text.contains("开机生效"), text)
+            XCTAssertFalse(again)
+        } else {
+            XCTFail("expected queued external command tag on 晚班")
+        }
+
+        // Once the machine boots and adopts a fresher snapshot, queuedCmds older than snapAt are pruned.
+        r.adopt(.object(["at": .int(snapTs + 2400), "queues": .array([]), "relay": .object([:])]))
+        XCTAssertTrue(r.queuedCmds.isEmpty)
+    }
 }
