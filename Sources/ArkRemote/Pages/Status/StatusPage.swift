@@ -33,8 +33,11 @@ struct StatusPage: View {
     /// Android-only machine dot (no computer symbol in skip-ui's Material table, Components/Image.swift).
     @ScaledMetric(relativeTo: .title2) var resIcon: CGFloat = 30
     @ScaledMetric(relativeTo: .body) var dotSide: CGFloat = 10
-    @ScaledMetric(relativeTo: .caption) var runPointerH: CGFloat = 18
-    @ScaledMetric(relativeTo: .caption) var runPointerW: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption) var runPointerH: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) var runPointerW: CGFloat = 20
+    @ScaledMetric(relativeTo: .caption) var runBarH: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption) var runThumbOuter: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) var runThumbInner: CGFloat = 10
     /// A reselect of the 状态 tab at its root (ContentView.reselect, D39): scroll to the top. Read in body, so the change
     /// redraws this page (Pages/Shell/TabReselect.swift).
     private var reselect: Int { TabReselect.shared.status }
@@ -98,7 +101,7 @@ struct StatusPage: View {
             Section {
                 Picker("班次", selection: Binding(get: { data.currentQueue }, set: { actions.selectQueue($0) })) {
                     ForEach(data.queues) { q in
-                        Text(q.scheduled ? q.name : "\(q.name)（未启用定时）").tag(q.name)
+                        Text(q.name).tag(q.name)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -246,6 +249,7 @@ struct StatusPage: View {
         let color = Self.scriptColor(run.script)
         let frac = run.progress(at: now)
         let pct = run.percent(at: now)
+        let qLine = run.queueLine
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label {
@@ -256,19 +260,49 @@ struct StatusPage: View {
                 Spacer()
                 Text("\(pct)%").font(.headline).foregroundStyle(color)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            Text(run.stepLine(at: now))
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            if !qLine.isEmpty {
+                Text(qLine)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 1) {
                 GeometryReader { geo in
-                    let w = max(0, geo.size.width - runPointerW)
-                    let x = max(0, min(w, geo.size.width * CGFloat(frac) - runPointerW / 2))
-                    Text("▶️")
-                        .font(.caption)
+                    let tipX = max(runThumbOuter / 2, min(geo.size.width - runThumbOuter / 2, geo.size.width * CGFloat(frac)))
+                    Image(systemName: "arrowtriangle.down.fill")
+                        .resizable()
+                        .scaledToFit()
                         .foregroundStyle(color)
-                        .offset(x: x)
+                        .frame(width: runPointerW, height: runPointerH)
+                        .offset(x: max(0, tipX - runPointerW / 2))
                         .accessibilityHidden(true)
                 }
                 .frame(height: runPointerH)
-                ProgressView(value: frac)
-                    .tint(color)
+                GeometryReader { geo in
+                    let tipX = max(runThumbOuter / 2, min(geo.size.width - runThumbOuter / 2, geo.size.width * CGFloat(frac)))
+                    let fillW = max(runBarH, min(geo.size.width, tipX))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(color.opacity(0.18))
+                            .frame(width: geo.size.width, height: runBarH)
+                        Capsule()
+                            .fill(color)
+                            .frame(width: fillW, height: runBarH)
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: runThumbOuter, height: runThumbOuter)
+                            Circle()
+                                .fill(color)
+                                .frame(width: runThumbInner, height: runThumbInner)
+                        }
+                        .offset(x: max(0, tipX - runThumbOuter / 2))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                }
+                .frame(height: runThumbOuter)
             }
             HStack {
                 Text(run.remainingText(at: now)).font(.footnote).foregroundStyle(.secondary)
@@ -583,7 +617,7 @@ struct StatusPage: View {
                 }
                 // today's run is over: skip_today is for today only (the relay refuses another day), so the switch could
                 // change nothing; Clock's switch always acts on the ring its row names
-                .disabled(b.passedToday)
+                .disabled(b.passedToday || b.unscheduled)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(b.shownTime).font(Self.shiftTimeFont).tabularDigits()

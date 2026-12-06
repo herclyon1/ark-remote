@@ -50,7 +50,17 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
     let est = max(120, safeInt(raw["est_sec"]?.strictNumber) ?? 600)
     let at = safeInt(raw["at"]?.strictNumber) ?? started
     let procs = (raw["procs"]?.array ?? []).compactMap { $0.string }.map { statusProcName[$0] ?? $0 }
-    return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs)
+    let queue = raw["queue"]?.string ?? ""
+    let qIdx = safeInt(raw["q_idx"]?.strictNumber) ?? 0
+    let qTotal = safeInt(raw["q_total"]?.strictNumber) ?? 0
+    let qNext = (raw["q_next"]?.array ?? []).compactMap { $0.string }
+    let step = raw["step"]?.string ?? ""
+    let stepIdx = safeInt(raw["step_idx"]?.strictNumber) ?? 0
+    let stepTotal = safeInt(raw["step_total"]?.strictNumber) ?? 0
+    let stepAt = safeInt(raw["step_at"]?.strictNumber) ?? 0
+    return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs,
+                           queue: queue, qIdx: qIdx, qTotal: qTotal, qNext: qNext,
+                           step: step, stepIdx: stepIdx, stepTotal: stepTotal, stepAt: stepAt)
 }
 
 /// Canonicalizes legacy queue aliases to current queue names (relay config.py ALIASES).
@@ -268,9 +278,17 @@ extension StatusData {
             let id = StatusSwitchID.queue(q.name)
             if record { pending.liveVals[id] = .bool(false) }
             let t = q.times.first ?? ""
+            let gameSummary = q.scripts.map { StatusData.ownerName[$0] ?? $0 }.joined(separator: " → ")
             blocks.append(StatusPlanBlock(time: t, tokyo: t.isEmpty ? "" : phoneHHMM(fromMachine: t, now: now), queueName: q.name,
-                                          runsToday: pending.shownValue(for: id)?.truthy ?? false, games: []))
+                                          runsToday: pending.shownValue(for: id)?.truthy ?? false, games: [], after: gameSummary))
             if let t = tag(pending, id) { d.switchTags[id] = t }
+        }
+        // 永久未启用定时的队列（不是今日临时跳过）在班次卡内注明「未启用定时」，不再塞进顶部早/晚班分段按钮
+        for q in d.queues where !q.scheduled && !skipped.contains(q.name) && !blocks.contains(where: { $0.queueName == q.name }) {
+            let t = q.times.first ?? ""
+            let gameSummary = q.scripts.map { StatusData.ownerName[$0] ?? $0 }.joined(separator: " → ")
+            blocks.append(StatusPlanBlock(time: t, tokyo: t.isEmpty ? "" : phoneHHMM(fromMachine: t, now: now), queueName: q.name,
+                                          runsToday: false, games: [], after: gameSummary, unscheduled: true))
         }
         // Each timed row: whether today's run of it is over (the switch sends skip_today, which the relay takes for today only,
         // commands.py), and its next run with the day said. Compared on the machine's clock, where the time is set.

@@ -36,6 +36,8 @@ struct StatusPlanBlock: Hashable, Identifiable {
     var passedToday = false
     /// The next run on the phone's clock with its day (「明天 10:00」), "" without a time.
     var nextRun: String = ""
+    /// Permanently unscheduled in AUTO-MAS (not a temporary today-only skip).
+    var unscheduled = false
     var id: String { (queueName ?? "") + time }
     /// The time a row leads with: the plan's 东京 time when it gives one (the page's times are the phone's clock, 审查 B4;
     /// the tile's 「下一趟」 uses the same), else the machine's.
@@ -45,8 +47,13 @@ struct StatusPlanBlock: Hashable, Identifiable {
     var machineNote: String { tokyo.isEmpty || time.isEmpty || tokyo == time ? "" : "游戏机上是 \(time)" }
     /// What the switch does, said on the row itself (HIG Toggles: "Clearly identify the setting the toggle affects").
     var switchLine: String {
+        if unscheduled { return "未启用定时" }
+        if !runsToday {
+            if passedToday { return nextRun.isEmpty ? "今天已跳过" : "今天已跳过 · \(nextRun) 照常" }
+            return "今天不跑，明天照常"
+        }
         if passedToday { return nextRun.isEmpty ? "今天这班已过" : "今天这班已过 · \(nextRun) 照常" }
-        return runsToday ? "今天跑" : "今天不跑，明天照常"
+        return "今天跑"
     }
 }
 
@@ -104,6 +111,15 @@ struct StatusActiveRun: Hashable {
     var estSec: Int           // estimated total duration in seconds (>= 120)
     var reportedAt: Int       // unix seconds when sampled
     var procs: [String] = []
+    /// Live queue & step detail parsed from AUTO-MAS / game logs (relay snapshot.live_run_progress).
+    var queue: String = ""
+    var qIdx: Int = 0
+    var qTotal: Int = 0
+    var qNext: [String] = []
+    var step: String = ""
+    var stepIdx: Int = 0
+    var stepTotal: Int = 0
+    var stepAt: Int = 0
 
     func elapsedSec(at now: Date = Date()) -> Int {
         max(0, Int(now.timeIntervalSince1970) - startedAt)
@@ -136,6 +152,33 @@ struct StatusActiveRun: Hashable {
     func etaText(at now: Date = Date()) -> String {
         let clock = etaClock()
         return remainingSec(at: now) <= 0 ? "原预计 \(clock)" : "预计 \(clock) 完成"
+    }
+
+    /// Plain-Chinese summary of what the PC is executing right now (e.g. "正在执行：理智任务 · DS-2（1~10 次） (2/7)").
+    func stepLine(at now: Date = Date()) -> String {
+        if step.isEmpty { return "正在运行，等待最新步骤日志…" }
+        var out = "此刻在干：\(step)"
+        if stepIdx > 0 && stepTotal > 0 {
+            out += "（\(min(stepIdx, stepTotal))/\(stepTotal)）"
+        } else if stepIdx > 0 {
+            out += "（第 \(stepIdx) 步）"
+        }
+        if stepAt > 0 {
+            let age = max(0, Int(now.timeIntervalSince1970) - stepAt)
+            if age >= 60 {
+                out += " · \(age / 60) 分钟前"
+            }
+        }
+        return out
+    }
+
+    /// Queue-level summary when running inside a shift (e.g. "早班 · 第 1/3 个脚本 · 接下来：鸣潮 → 终末地").
+    var queueLine: String {
+        var parts: [String] = []
+        if !queue.isEmpty { parts.append(queue) }
+        if qIdx > 0 && qTotal > 0 { parts.append("第 \(qIdx)/\(qTotal) 个脚本") }
+        if !qNext.isEmpty { parts.append("接下来：\(qNext.joined(separator: " → "))") }
+        return parts.joined(separator: " · ")
     }
 }
 

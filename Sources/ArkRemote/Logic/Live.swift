@@ -494,6 +494,12 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             } else {
                 lastHb = max(lastHb, t)
                 if let n = Self.hbPace(d["message"]) { hbEvery = n }
+                // 事件驱动：收到机器心跳且当前有脚本在跑时，顺手拉一次 COS hb.json 自动刷新最新步骤与进度（零轮询、零额外配额）
+                if foreground && (hbRun != nil || !(relay.snap?["run"]?["在跑的"]?.array ?? []).isEmpty) {
+                    Task { @MainActor [weak self] in
+                        await self?.readCosHb(show: false)
+                    }
+                }
             }
             updateLive()
             return

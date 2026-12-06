@@ -215,4 +215,43 @@ import XCTest
         r.adopt(.object(["at": .int(snapTs + 2400), "queues": .array([]), "relay": .object([:])]))
         XCTAssertTrue(r.queuedCmds.isEmpty)
     }
+
+    func testSegmentedPickerCleanVectorProgressBarAndLiveStepFields() throws {
+        // 1. Segmented picker has no 「未启用定时」 suffix and progress bar has no ▶️ emoji.
+        let pageSrc = try RepoFiles.lines("Sources/ArkRemote/Pages/Status/StatusPage.swift").joined(separator: "\n")
+        XCTAssertFalse(pageSrc.contains("（未启用定时）"), "segmented picker must not wrap with （未启用定时）")
+        XCTAssertFalse(pageSrc.contains("▶️"), "progress bar must use vector icon instead of system emoji")
+        XCTAssertTrue(pageSrc.contains("arrowtriangle.down.fill"))
+
+        // 2. Live step & queue fields parse cleanly from hb.json.
+        let tNow = nowSec()
+        let raw: JSONValue = .object([
+            "script": .string("MAA"),
+            "name": .string("明日方舟"),
+            "started": .int(tNow - 120),
+            "est_sec": .int(600),
+            "at": .int(tNow - 5),
+            "procs": .array([.string("MAA"), .string("dnplayer")]),
+            "queue": .string("早班"),
+            "q_idx": .int(1),
+            "q_total": .int(3),
+            "q_next": .array([.string("鸣潮"), .string("终末地")]),
+            "step": .string("理智任务 · 正在打 DS-2（1~10 次）"),
+            "step_idx": .int(2),
+            "step_total": .int(7),
+            "step_at": .int(tNow - 10),
+        ])
+        let run = try XCTUnwrap(statusActiveRun(from: raw))
+        XCTAssertEqual(run.stepLine(at: Date(timeIntervalSince1970: TimeInterval(tNow))),
+                       "此刻在干：理智任务 · 正在打 DS-2（1~10 次）（2/7）")
+        XCTAssertEqual(run.queueLine, "早班 · 第 1/3 个脚本 · 接下来：鸣潮 → 终末地")
+
+        // 3. Skipped shift past its due time says 「今天已跳过」 (never 「今天这班已过」 or 「未启用定时」).
+        let skippedPast = StatusPlanBlock(time: "21:30", tokyo: "22:30", queueName: "晚班", runsToday: false,
+                                          games: [], passedToday: true, nextRun: "明天 22:30")
+        XCTAssertEqual(skippedPast.switchLine, "今天已跳过 · 明天 22:30 照常")
+        let permanentOff = StatusPlanBlock(time: "", tokyo: "", queueName: "备用", runsToday: false,
+                                           games: [], unscheduled: true)
+        XCTAssertEqual(permanentOff.switchLine, "未启用定时")
+    }
 }
