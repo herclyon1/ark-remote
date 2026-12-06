@@ -175,7 +175,6 @@ struct WuwaPage: View {
             } else {
                 // view.js:478-480: no 母本 and no earlier copy → the card is only this line; the switch is not drawn either
                 warningLabel("这一段的配置文件读不到（机器上那份母本不在或坏了），这次没法改")
-                    .foregroundStyle(.orange)
             }
         } header: {
             // the page is 鸣潮 already: the header names the group (review 鸣潮 3; Shortcuts' 「Personal」, P6)

@@ -42,6 +42,8 @@ struct StatusPage: View {
     @ScaledMetric(relativeTo: .caption) var runThumbInner: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) var segDot: CGFloat = 8
     @ScaledMetric(relativeTo: .caption) var stepIcon: CGFloat = 13
+    /// A tappable line's least height (HIG Accessibility › Mobility: 44x44 pt), scaling with the text.
+    @ScaledMetric(relativeTo: .body) var minTap: CGFloat = 44
     /// A reselect of the 状态 tab at its root (ContentView.reselect, D39): scroll to the top. Read in body, so the change
     /// redraws this page (Pages/Shell/TabReselect.swift).
     private var reselect: Int { TabReselect.shared.status }
@@ -192,16 +194,28 @@ struct StatusPage: View {
         case .sent(let t, let again)?:
             HStack(spacing: 6) {
                 Text(t).font(.footnote).foregroundStyle(.secondary)
-                if again { Button("再发一次") { actions.resend(id) }.font(.footnote).buttonStyle(.borderless) }
+                if again { resendButton(id) }
             }
         case .bad(let t)?:
             HStack(spacing: 6) {
                 Text(t).font(.footnote).foregroundStyle(.red)
-                Button("再发一次") { actions.resend(id) }.font(.footnote).buttonStyle(.borderless)
+                resendButton(id)
             }
         case nil:
             EmptyView()
         }
+    }
+
+    /// 「再发一次」, tappable over a control's height, not the ~18 pt of its words (HIG: "Offer sufficiently sized controls").
+    private func resendButton(_ id: String) -> some View {
+        Button { actions.resend(id) } label: {
+            Text("再发一次").font(.footnote)
+                .frame(minHeight: minTap)
+                #if !os(Android)
+                .contentShape(Rectangle())   // a Compose clickable is whole already
+                #endif
+        }
+        .buttonStyle(.borderless)
     }
 
     // MARK: device card
@@ -267,7 +281,8 @@ struct StatusPage: View {
                     Image(systemName: "play.fill").foregroundStyle(color)
                 }
                 Spacer()
-                Text("\(shiftPct)%").font(.headline).foregroundStyle(color)
+                // text colour, not the game's: orange text is 2.2:1 on a light row (HIG Accessibility: bold text 3:1)
+                Text("\(shiftPct)%").font(.headline).tabularDigits()
             }
             if !qLine.isEmpty {
                 Text(qLine)
@@ -321,6 +336,8 @@ struct StatusPage: View {
                             Circle()
                                 .fill(Color.white)
                                 .frame(width: runThumbOuter, height: runThumbOuter)
+                                // a soft edge, as the system slider's thumb: the white ring vanished on a light row
+                                .shadow(color: Color.black.opacity(0.3), radius: 1.5, x: 0, y: 0.5)
                             Circle()
                                 .fill(color)
                                 .frame(width: runThumbInner, height: runThumbInner)
@@ -337,15 +354,7 @@ struct StatusPage: View {
                     ForEach(segs) { seg in
                         let segColor = Self.scriptColor(seg.script)
                         HStack(spacing: 4) {
-                            if seg.status == .done {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(segColor)
-                            } else {
-                                Circle()
-                                    .fill(seg.status == .running ? segColor : segColor.opacity(0.35))
-                                    .frame(width: segDot, height: segDot)
-                            }
+                            segMark(seg.status, segColor)
                             if seg.status == .done {
                                 Text("\(seg.shortName) \(seg.doneMinutesLabel)")
                                     .font(.caption)
@@ -354,7 +363,7 @@ struct StatusPage: View {
                                 Text("\(seg.shortName) \(activePct)%")
                                     .font(.caption)
                                     .fontWeight(.semibold)
-                                    .foregroundStyle(segColor)
+                                    .tabularDigits()
                             } else {
                                 Text(seg.shortName)
                                     .font(.caption)
@@ -383,8 +392,14 @@ struct StatusPage: View {
                             Image(systemName: runStepsOpen ? "chevron.up" : "chevron.down")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)   // 「展开」/「收起」 beside says it
                         }
                     }
+                    // the whole line at a control's height takes the tap, not only its ~20 pt words (HIG: 44x44 pt)
+                    .frame(maxWidth: .infinity, minHeight: minTap, alignment: .leading)
+                    #if !os(Android)
+                    .contentShape(Rectangle())
+                    #endif
                 }
                 .buttonStyle(.plain)
             } else {
@@ -407,9 +422,7 @@ struct StatusPage: View {
                                         .font(.caption2)
                                         .foregroundStyle(color)
                                 } else {
-                                    Circle()
-                                        .fill(Color.secondary.opacity(0.32))
-                                        .frame(width: segDot, height: segDot)
+                                    ring(Color.secondary).frame(width: segDot, height: segDot)
                                 }
                             }
                             .frame(width: stepIcon, alignment: .center)
@@ -417,13 +430,13 @@ struct StatusPage: View {
                                 Text(st.detail.isEmpty ? st.title : "\(st.title) · \(st.detail)")
                                     .font(.footnote)
                                     .fontWeight(st.status == .running ? .semibold : .regular)
-                                    .foregroundStyle(st.status == .running ? color : (st.status == .done ? .primary : .secondary))
+                                    .foregroundStyle(st.status == .pending ? .secondary : .primary)
                             }
                             Spacer(minLength: 4)
                             if st.status == .running {
                                 Text("进行中")
                                     .font(.caption2)
-                                    .foregroundStyle(color)
+                                    .foregroundStyle(.secondary)
                             } else if st.status == .done && !st.clockText.isEmpty {
                                 Text(st.clockText)
                                     .font(.caption2)
@@ -438,9 +451,7 @@ struct StatusPage: View {
                             let estMins = max(1, Int((Double(seg.estSec) / 60.0).rounded()))
                             let elMins = max(1, Int((Double(run.elapsedSec(at: now)) / 60.0).rounded()))
                             HStack(spacing: 8) {
-                                Circle()
-                                    .fill(seg.status == .pending ? segColor.opacity(0.35) : segColor)
-                                    .frame(width: segDot, height: segDot)
+                                segMark(seg.status, segColor)
                                 Text(seg.name)
                                     .font(.footnote)
                                     .fontWeight(seg.status == .running ? .semibold : .regular)
@@ -453,7 +464,7 @@ struct StatusPage: View {
                                 } else if seg.status == .running {
                                     Text("运行中 · 已跑 \(elMins) 分 / 预计 \(estMins) 分")
                                         .font(.caption)
-                                        .foregroundStyle(segColor)
+                                        .foregroundStyle(.secondary)
                                 } else {
                                     Text("待跑 · 预计 \(estMins) 分")
                                         .font(.caption)
@@ -467,11 +478,27 @@ struct StatusPage: View {
             HStack {
                 Text(run.shiftRemainingText(at: now)).font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Text(run.shiftEtaText(at: now)).font(.footnote).foregroundStyle(color)
+                Text(run.shiftEtaText(at: now)).font(.footnote)
             }
             Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
         }
     }
+
+    /// ✓ done, ● running, ○ waiting: a shape apiece, not a paler shade that all but vanished in dark mode (HIG
+    /// Accessibility: "Convey information with more than color alone").
+    @ViewBuilder private func segMark(_ status: StatusRunSegmentState, _ c: Color) -> some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(c).accessibilityHidden(true)
+        case .running:
+            Circle().fill(c).frame(width: segDot, height: segDot)
+        case .pending:
+            ring(c).frame(width: segDot, height: segDot)
+        }
+    }
+
+    /// An open circle. The concrete type picks one of skip-fuse-ui's two same-signature strokeBorder overloads.
+    private func ring(_ c: Color) -> StrokeBorderShapeView<Circle, Color, EmptyView> { Circle().strokeBorder(c, lineWidth: 1.5) }
 
     @ViewBuilder private var notices: some View {
         listSection("status-busy", if: data.online && (data.activeRun != nil || !data.busy.isEmpty)) {
@@ -706,17 +733,9 @@ struct StatusPage: View {
     }
 
     private static let staminaIcon = ["明日方舟 理智": "res-ak", "终末地 理智": "res-ef", "鸣潮 波片": "res-ww"]
-    /// The web's three colours are the system blue, orange and teal (index.html #30b0c7 = systemTeal): named, so they
-    /// follow light / dark (HIG Color: "Avoid hard-coding system color values in your app").
-    private static let staminaColour: [String: Color] = [
-        "明日方舟 理智": .blue, "终末地 理智": .orange, "鸣潮 波片": .teal,
-    ]
 
     private func staminaTile(_ t: StatusStamina, placeholder: Bool) -> some View {
         let icon = Self.staminaIcon[t.label] ?? "res-ak"
-        #if os(Android)
-        let colour = Self.staminaColour[t.label] ?? Color.blue
-        #endif
         return GroupBox {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .top) {
@@ -730,14 +749,11 @@ struct StatusPage: View {
                         .redacted(reason: placeholder ? .placeholder : [])
                     }
                 }
-                #if os(Android)
-                Text(t.label).font(.subheadline).bold().foregroundStyle(colour)
-                #else
-                // body colour: the tile is not tappable, and blue is the colour of the tappable rows above (HIG Color
-                // "using the same or similar color to stylize noninteractive text is confusing"; review 10-26 #2);
-                // Find My's detail tiles title in black too, the game told apart by its icon and name
+                // body colour on both: the tile is not tappable, and blue is the colour of the tappable rows above (HIG
+                // Color "using the same or similar color to stylize noninteractive text is confusing"; review 10-26 #2);
+                // Find My's detail tiles title in black too, the game told apart by its icon and name. Android drew the
+                // game's colour: orange 2.0:1 and teal 2.3:1 on the tile (HIG Accessibility: bold text 3:1)
                 Text(t.label).font(.subheadline).bold()
-                #endif
                 if let err = t.error {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 } else if !t.sub.isEmpty {
@@ -795,7 +811,7 @@ struct StatusPage: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     if !r.game.warning.isEmpty {
                         // beside the game it is about, in the page's one warning style (机器 section's warningLabel)
-                        warningLabel(r.game.warning).font(.footnote).foregroundStyle(.orange)
+                        warningLabel(r.game.warning).font(.footnote)
                     }
                 }
             }
@@ -1002,7 +1018,6 @@ struct StatusPage: View {
                 warningLabel(data.configIsStale ? "读不到 AUTO-MAS 的配置（它没在运行？）——下面显示的是上次读到的；它没在运行时改的会失败，看回执"
                                                 : "读不到 AUTO-MAS 的配置（它没在运行？）")
                     .font(.footnote)
-                    .foregroundStyle(.orange)
             }
         }
     }

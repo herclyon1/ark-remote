@@ -138,7 +138,6 @@ struct EndfieldPage: View {
             Section {
                 // Nothing readable and no earlier copy: say so instead of an empty card (view.js:414).
                 warningLabel("这一段的配置文件读不到（机器上那份母本不在或坏了），这次没法改")
-                    .foregroundStyle(.orange)
             } header: {
                 // the card has no switch row here to name it
                 Text(ewTaskName(g.title))

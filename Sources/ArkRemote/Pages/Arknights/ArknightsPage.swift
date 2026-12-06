@@ -487,13 +487,5 @@ struct ArknightsPickerRow: View {
 struct ArknightsWarningRow: View {
     var text = "这一段的配置文件读不到（机器上那份母本不在或坏了），这次没法改"
 
-    var body: some View {
-        Label {
-            Text(verbatim: text)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-        }
-    }
+    var body: some View { warningLabel(text) }
 }

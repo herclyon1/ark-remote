@@ -8,7 +8,8 @@ func warningLabel(_ text: String) -> some View {
     Label {
         Text(verbatim: text)
     } icon: {
-        Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+        // orange on the triangle only: orange words are 2.2:1 on a light row (HIG Accessibility: text 4.5:1)
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange).accessibilityHidden(true)
     }
 }
 

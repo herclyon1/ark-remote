@@ -214,7 +214,6 @@ struct EWRowView: View {
         switch row.kind {
         case .warning:
             warningLabel(row.label)
-                .foregroundStyle(.orange)
         case .readOnly:
             HStack {
                 EWRowTitle(label: row.label, hint: hint)
