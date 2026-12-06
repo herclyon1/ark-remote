@@ -432,23 +432,11 @@ final class FluencyRec: @unchecked Sendable {
         return (d, 0, 0)
     }
 
-    private func readQ() -> [(key: String, body: String)] {
-        guard let a = RecKit.parse(RecKit.get(Self.QKEY))?.array else { return [] }
-        return a.compactMap { x in
-            guard let k = x["key"]?.string, let b = x["body"]?.string else { return nil }
-            return (key: k, body: b)
-        }
-    }
+    private func readQ() -> [(key: String, body: String)] { RecKit.readQueue(Self.QKEY) }
 
-    private func writeQ(_ a0: [(key: String, body: String)]) {
-        var a = a0
+    private func writeQ(_ a: [(key: String, body: String)]) {
         let own = (RecKit.get(Self.DKEY) ?? "").utf8.count + (RecKit.get(Self.SKEY) ?? "").utf8.count
-        while true {
-            let s = JSONValue.array(a.map { .object(["key": .string($0.key), "body": .string($0.body)]) }).encodedString()
-            if (s.utf8.count + own <= Self.OWN_MAX || a.isEmpty) && RecKit.set(Self.QKEY, s) { return }
-            if a.isEmpty { return }
-            a.removeFirst()
-        }
+        RecKit.writeQueue(Self.QKEY, a, budget: Self.OWN_MAX - own)
     }
 
     /// The hit lines since the last upload + CTX_N lines before each.

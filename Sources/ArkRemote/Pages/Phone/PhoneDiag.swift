@@ -112,10 +112,6 @@ final class DiagLog: @unchecked Sendable {
         return o
     }
 
-    func exportJSON(appVersion: String) -> String {
-        JSONValue.object(exportObject(appVersion: appVersion)).encodedString()
-    }
-
     /// A URL or error message for the log without secrets: query/tokens scrubbed, ntfy mailbox / COS state / COS cmd keys masked.
     static func redact(_ raw: String) -> String {
         if let u = URL(string: raw), let host = u.host, raw.hasPrefix("http://") || raw.hasPrefix("https://") {

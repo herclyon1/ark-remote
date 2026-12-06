@@ -509,7 +509,7 @@ private final class CosResultBox: @unchecked Sendable {
     }
 
     /// The `at` of the snapshot (seconds), or nil.
-    var snapAt: Int? { safeInt(snap?["at"]?.number) }
+    var snapAt: Int? { safeInt(snap?["at"]?.strictNumber) }
 
     /// Bumped by each saveCache; only the newest one's text is written.
     @ObservationIgnored private var cacheGen = 0

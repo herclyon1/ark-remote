@@ -363,7 +363,7 @@ extension StatusData {
         // boss's name only for the one its weekly step last fought (周常.周本.名字 at 第几个周本), as the 鸣潮 tab's stepper
         // (WuwaTab bossName); the others are their position alone, never a guessed name
         let wb = relayObj?["周常"]?["周本"] ?? relayObj?["周本"]
-        let wbIndex = safeInt(wb?["第几个周本"]?.number) ?? 0
+        let wbIndex = safeInt(wb?["第几个周本"]?.strictNumber) ?? 0
         let wbName = wb?["名字"]?.string ?? ""
         d.bosses = statusBosses + (1...StatusBoss.weeklyCount).map { n in
             StatusBoss(index: n, name: "周本第 \(n) 个" + (n == wbIndex && !wbName.isEmpty ? " · \(wbName)" : ""),
@@ -408,8 +408,6 @@ func statusFirstQuoted(_ text: String) -> String? {
     return nil
 }
 
-/// view.js lastGoodConfig: unified with ArknightsBridge.configKey & in-memory cache.
-let statusLastGoodKey = ArknightsBridge.configKey
 @MainActor var statusLastGoodAt: Int? = nil
 @MainActor func statusLastGoodConfig() -> JSONValue? {
     ArknightsBridge.lastGoodConfig()

@@ -1,14 +1,10 @@
 # Replay test
 
-One command clicks through every page and button of ark-remote on an iOS simulator or an Android emulator and prints
-one line per step, `<n> <step> → 对` or `<n> <step> → 不对  <why>`, then a summary. A screenshot is saved only for a
-failing step. iOS and Android can run at the same time (each with its own throwaway topic).
+One command clicks through every page and button of ark-remote on an Android emulator and prints one line per step,
+`<n> <step> → 对` or `<n> <step> → 不对  <why>`, then a summary. A screenshot is saved only for a failing step. (The iOS
+simulator driver `drv_ios.py` + `xcuitest/` was retired 12-06: there is no iPhone; iOS remarks below are history.)
 
 ```
-# iOS simulator (installs nothing unless --install is given)
-scripts/replay/run.py --platform ios --device <udid> --topic zz-replay-ios-$(openssl rand -hex 6) \
-    [--install path/to/ArkRemote.app]
-
 # Android emulator (needs `adb root`: a Google APIs image, not Google Play)
 scripts/replay/run.py --platform android --serial emulator-5554 --topic zz-replay-and-$(openssl rand -hex 6) \
     [--install path/to/app-release.apk]
@@ -23,7 +19,7 @@ scripts/replay/run.py ... --ntfy-public
 scripts/replay/run.py ... --offline
 
 # the plan only (no device, no network)
-scripts/replay/run.py --platform ios --dry-run
+scripts/replay/run.py --platform android --dry-run
 ```
 
 Useful options: `--only status,monthcard` (pages: setup status gate shift receipts d39 monthcard arknights endfield stock wuwa
@@ -101,9 +97,6 @@ the runner checks before it starts) nothing can be posted to or sent through the
 * `run.py` — CLI, step runner, checks (expected texts, commands in the mailbox, crashes, the guard).
 * `steps.py` — the step table (format in its docstring). Each step: actions, texts expected present / absent, commands
   the app must send, timeout. Elements are found by text / accessibility label, scrolling as needed, not coordinates.
-* `drv_ios.py` + `xcuitest/` — iOS: `simctl` plus an XCUITest runner (real HID touches through XCTest's synthesized
-  events, element-tree snapshots). It is built once into `out/xcdd` and talks to the runner over a local HTTP port
-  derived from the UDID (`--port` to override).
 * `drv_android.py` — Android: `adb shell input`, the element tree, `logcat` (crash buffer and fatal lines of the app's
   pid after every step). The tree comes from a resident dumper (`dumper/ReplayDumper.java`, built into
   `dumper/replay-dumper.dex` by `dumper/build.sh` with the SDK's android.jar + d8): the same XML as

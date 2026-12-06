@@ -118,7 +118,6 @@ enum StockpileEmptyAction: Sendable, Equatable {
     static let shared = Stockpile()
 
     static let title = "库存"
-    static let refreshLabel = "刷新"
     static let loadingText = "正在从森空岛读取…"
     /// M4g: the box's own last section.
     static let boxSection = "资源箱"

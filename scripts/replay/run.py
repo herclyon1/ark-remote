@@ -1496,7 +1496,7 @@ def describe(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--platform", required=True, choices=["ios", "android"])
+    p.add_argument("--platform", required=True, choices=["android"])   # iOS driver retired 12-06 (no iPhone)
     p.add_argument("--device", help="iOS simulator UDID")
     p.add_argument("--serial", default="emulator-5554", help="Android adb serial")
     p.add_argument("--topic", help="the THROWAWAY ntfy topic (never the real mailbox); one per concurrent run")
@@ -1592,12 +1592,8 @@ def main():
             print(f"注意：App 多半走 IPv{app_fam}，那边只剩 {q.get(app_fam)} 条，App 寄出的命令会被 ntfy 拒（429），"
                   "「寄出」类步骤会判不对", flush=True)
 
-    if a.platform == "ios":
-        from drv_ios import IOSDriver
-        drv = IOSDriver(a.device, out, port=a.port)
-    else:
-        from drv_android import AndroidDriver
-        drv = AndroidDriver(a.serial, out)
+    from drv_android import AndroidDriver
+    drv = AndroidDriver(a.serial, out)
     mb.drv = drv
 
     t_start = time.time()

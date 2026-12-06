@@ -53,12 +53,8 @@ def serve(a):
         json.dump(base, open(cache, "w", encoding="utf-8"), ensure_ascii=False)
     out = os.path.join(HERE, "out", f"probe-{a.platform}")
     os.makedirs(out, exist_ok=True)
-    if a.platform == "ios":
-        from drv_ios import IOSDriver
-        drv = IOSDriver(a.device, out)
-    else:
-        from drv_android import AndroidDriver
-        drv = AndroidDriver(a.serial, out)
+    from drv_android import AndroidDriver
+    drv = AndroidDriver(a.serial, out)
     if a.offline:
         if not hasattr(mbmod, "OfflineMailbox"):
             raise SystemExit("--offline needs mailbox.OfflineMailbox")
@@ -119,11 +115,10 @@ def serve(a):
     def handle(body):
         if body == "reload":
             import importlib
-            import drv_ios
             import drv_android
-            for m in (guardmod, runmod, drv_ios, drv_android):
+            for m in (guardmod, runmod, drv_android):
                 importlib.reload(m)
-            drv.__class__ = (drv_ios.IOSDriver if a.platform == "ios" else drv_android.AndroidDriver)
+            drv.__class__ = drv_android.AndroidDriver
             r.__class__ = runmod.Runner
             return "reloaded"
         if body == "uiall":
@@ -252,7 +247,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("cmd")
     p.add_argument("rest", nargs="*")
-    p.add_argument("--platform", default="ios")
+    p.add_argument("--platform", default="android", choices=["android"])
     p.add_argument("--device")
     p.add_argument("--serial", default="emulator-5554")
     p.add_argument("--topic")

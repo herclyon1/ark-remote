@@ -150,6 +150,26 @@ enum RecKit {
         return try? JSONValue.parse(s)
     }
 
+    /// An upload queue kept as one JSON array of {key, body} (CrashRec's and FluencyRec's QKEY).
+    static func readQueue(_ name: String) -> [(key: String, body: String)] {
+        guard let a = parse(get(name))?.array else { return [] }
+        return a.compactMap { x in
+            guard let k = x["key"]?.string, let b = x["body"]?.string else { return nil }
+            return (key: k, body: b)
+        }
+    }
+
+    /// Writes the queue in at most `budget` bytes: over it, or when the disk refuses, the oldest item goes first.
+    static func writeQueue(_ name: String, _ a0: [(key: String, body: String)], budget: Int) {
+        var a = a0
+        while true {
+            let s = JSONValue.array(a.map { .object(["key": .string($0.key), "body": .string($0.body)]) }).encodedString()
+            if (s.utf8.count <= budget || a.isEmpty) && set(name, s) { return }
+            if a.isEmpty { return }
+            a.removeFirst()
+        }
+    }
+
     /// A monotonic clock in ms (the base of UITouch.timestamp and CADisplayLink.timestamp on iOS).
     static func mono() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
     /// performance.now()'s zero: the recorders' start. A record's `pn` is mono() − t0.
@@ -732,22 +752,11 @@ final class CrashRec: @unchecked Sendable {
         }
     }
 
-    private func readQ() -> [(key: String, body: String)] {
-        guard let a = RecKit.parse(RecKit.get(Self.QKEY))?.array else { return [] }
-        return a.compactMap { x in
-            guard let k = x["key"]?.string, let b = x["body"]?.string else { return nil }
-            return (key: k, body: b)
-        }
-    }
+    private func readQ() -> [(key: String, body: String)] { RecKit.readQueue(Self.QKEY) }
 
-    private func writeQ(_ a0: [(key: String, body: String)]) {
-        var a = a0
-        while true {
-            let s = JSONValue.array(a.map { .object(["key": .string($0.key), "body": .string($0.body)]) }).encodedString()
-            if (s.utf8.count + ringBytes + markerBytes + dayBytes <= Self.OWN_MAX || a.isEmpty) && RecKit.set(Self.QKEY, s) { return }
-            if a.isEmpty { return }
-            a.removeFirst()                                  // over the cap or the disk refused: drop our own oldest
-        }
+    /// The queue shares OWN_MAX with the ring, the marker and the day count; over it, our own oldest goes.
+    private func writeQ(_ a: [(key: String, body: String)]) {
+        RecKit.writeQueue(Self.QKEY, a, budget: Self.OWN_MAX - ringBytes - markerBytes - dayBytes)
     }
 
     private func store(_ k: String, _ v: String) {

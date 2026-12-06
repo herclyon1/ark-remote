@@ -71,12 +71,6 @@ struct SkTokenSkew: Sendable {
     let skew: Int
 }
 
-/// JS `Number(v)` for a value that may be absent (`undefined` → NaN → nil).
-func jsNumber(_ v: JSONValue?) -> Double? {
-    guard let v else { return nil }
-    return v.number
-}
-
 /// JS `x || ""` for a string field.
 func jsStr(_ v: JSONValue?) -> String {
     guard let v, v.truthy else { return "" }
@@ -292,7 +286,7 @@ func stampFrom(_ epoch: Double?) -> String {
               let d = c["data"], d.truthy, let r = try? JSONDecoder().decode(StaminaReading.self, from: d.encoded()) else { return }
         data = r
         at = 0
-        takenMs = c["at"]?.number ?? 0
+        takenMs = c["at"]?.strictNumber ?? 0
         cached = true
     }
 
@@ -384,12 +378,7 @@ func stampFrom(_ epoch: Double?) -> String {
         let obj = dg.object ?? [:]
         let keys = obj.keys.sorted()
         if keys.isEmpty { return GameStamina(error: "森空岛没给终末地的理智") }
-        func num(_ v: JSONValue?) -> Double? {
-            guard let v else { return nil }
-            if v.isNull { return nil }
-            if case .string(let s) = v, s.isEmpty { return nil }
-            return v.number
-        }
+        func num(_ v: JSONValue?) -> Double? { v?.strictNumber }
         func has(_ k: String, _ words: [String]) -> Bool {
             let l = k.lowercased()
             return words.contains { l.contains($0) }

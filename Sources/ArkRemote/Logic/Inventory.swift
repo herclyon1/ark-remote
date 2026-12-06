@@ -506,7 +506,7 @@ enum InventoryCalc {
 
     func matFromStore() -> (at: Double, list: [String: MaterialInfo])? {
         guard let raw = UserDefaults.standard.string(forKey: Self.matKey), let c = try? JSONValue.parse(raw),
-              let at = c["at"]?.number, let l = c["list"],
+              let at = c["at"]?.strictNumber, let l = c["list"],
               let list = try? JSONDecoder().decode([String: MaterialInfo].self, from: l.encoded()) else { return nil }
         return (at, list)
     }

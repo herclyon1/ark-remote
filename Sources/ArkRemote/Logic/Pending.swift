@@ -214,7 +214,7 @@ struct PendingBar: Sendable, Equatable {
     /// in the cache (default is 12h).", https://docs.ntfy.sh/config/). An older relay sends none: nothing is lost then.
     var blindWindows: [(from: Double, to: Double)] {
         (relay.snap?["relay"]?["信箱空窗"]?.array ?? []).compactMap { w in
-            guard let f = w["从"]?.number, let t = w["到"]?.number else { return nil }
+            guard let f = w["从"]?.strictNumber, let t = w["到"]?.strictNumber else { return nil }
             return (f, t)
         }
     }
