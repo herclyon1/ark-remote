@@ -191,11 +191,11 @@ enum EWSave {
                 // it is never older than sentAt (taken after the reply, a fast machine's `at` of second T read as
                 // older than a sentAt of T + 1 and that state was skipped; app-opt-round7-1108 R7-01).
                 let sentAt = nowSec()
-                try await relay.send(body)
+                let receipt = try await relay.send(body)
                 sent += 1
                 left[k] = nil
                 Pending.shared.add(k, PendingEdit(label: e.label, src: e.src, owner: e.owner, path: e.path,
-                                                  from: e.from, to: e.to, sentAt: sentAt))
+                                                  from: e.from, to: e.to, sentAt: sentAt, cmdId: receipt.cmdId))
             } catch { failed = error; break }
         }
         if failed == nil {
@@ -207,10 +207,10 @@ enum EWSave {
                 let body = Pending.skipDayNow(raw)
                 do {
                     let sentAt = nowSec()   // before the POST, as above (R7-01)
-                    try await relay.send(body)
+                    let receipt = try await relay.send(body)
                     sent += 1
                     left[k] = nil
-                    Pending.shared.add(k, PendingEdit(label: e.label, src: "relay", to: e.to, sentAt: sentAt, body: body))
+                    Pending.shared.add(k, PendingEdit(label: e.label, src: "relay", to: e.to, sentAt: sentAt, body: body, cmdId: receipt.cmdId))
                 } catch { failed = error; break }
             }
         }
@@ -224,13 +224,13 @@ enum EWSave {
                 let idx = n == 0 ? 1 : n
                 let body: JSONValue = .object(["action": .string("weekly_boss"), "index": .int(idx)])
                 let sentAt = nowSec()   // before the POST, as above (R7-01)
-                try await relay.send(body)
+                let receipt = try await relay.send(body)
                 sent += wb.count
                 for k in wb {
                     left[k] = nil
                     guard let w = edits[k] else { continue }
                     Pending.shared.add(k, PendingEdit(label: w.label, src: "wb", from: w.from, to: .int(idx), sentAt: sentAt,
-                                                      body: body))
+                                                      body: body, cmdId: receipt.cmdId))
                 }
             } catch { failed = error }
         }

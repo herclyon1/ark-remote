@@ -74,6 +74,7 @@ struct StatusReceipt: Hashable, Identifiable {
     var at: String            // "MM-DD HH:MM", when the machine acted on it
     var sent: String = ""     // "MM-DD HH:MM", the envelope's own time (modes.add_receipt sent=); older receipts have none
     var action: String = ""   // the command's action (skip_today / unskip_today / estop …)
+    var target: String = ""   // structured target (queue name / setting target) from relay bfee4503; empty on older relays
     /// D207: the relay holds the order until the running script ends (modes.py add_receipt `queued`); the final receipt
     /// follows with the same action and `sent`. Not yet an answer to what the order did.
     var queued = false

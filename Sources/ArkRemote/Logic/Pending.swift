@@ -40,6 +40,8 @@ struct PendingEdit: Codable, Sendable, Equatable {
     var elsewhere: Bool? = nil
     /// relay switches and 周本: the command body as sent, resent as is.
     var body: JSONValue? = nil
+    /// Exact client command id stamped by Relay.send (matched against relay receipt `cmd_id` when present).
+    var cmdId: String? = nil
 }
 
 /// A change whose receipt matched (pending.js `acked[id]`): shown as 「已应用 HH:MM」 for a day.
@@ -364,6 +366,10 @@ struct PendingBar: Sendable, Equatable {
         let want = Self.target(of: p)
         let rcs = relay.snap?["relay"]?["最近指令"]?.array ?? []
         return rcs.filter { r in
+            // Primary exact match: client cmd_id echoed by relay (bfee4503).
+            if let cid = p.cmdId, !cid.isEmpty, let rcid = r["cmd_id"]?.string, !rcid.isEmpty {
+                return rcid == cid
+            }
             guard r["action"]?.jsString == action else { return false }
             // Another setting of the same action (a save of several set_master at once): not this change's receipt.
             // A receipt without "target" (a relay before R6-04) still counts by action.
@@ -408,6 +414,7 @@ struct PendingBar: Sendable, Equatable {
             let resentAt = nowSec()   // before the POST, as Edits.send does (app-opt-round7-1108 R7-01)
             let receipt = try await relay.send(body)
             items[key]?.resentAt = resentAt
+            items[key]?.cmdId = receipt.cmdId
             if p.src == "relay" { items[key]?.body = body }
             items[key]?.mismatchAt = nil
             items[key]?.elsewhere = nil

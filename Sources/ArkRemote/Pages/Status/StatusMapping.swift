@@ -237,51 +237,77 @@ extension StatusData {
         }
         var blocks: [StatusPlanBlock] = []
         var foot: [String] = []
-        for raw in planText.split(separator: "\n", omittingEmptySubsequences: false) {
-            let l = raw.trimmingCharacters(in: .whitespaces)
-            if l.isEmpty || l.hasPrefix("📅") { continue }
-            if l.hasPrefix("🕘") {
-                let rest = l.replacingOccurrences(of: "🕘", with: "").trimmingCharacters(in: .whitespaces)
-                // view.js:225 split(/\s+东京\s+/): JS \s takes the ideographic space (U+3000) the plan text puts before 东京
-                // ("09:00　东京 10:00"); splitting on " 东京 " alone left it all in the time
-                var time = rest, tokyo = ""
-                if let r = rest.range(of: "东京"), r.lowerBound > rest.startIndex,
-                   rest[rest.index(before: r.lowerBound)].isWhitespace {
-                    time = String(rest[..<r.lowerBound])
-                    tokyo = String(rest[r.upperBound...])
+        if let rawBlocks = snap?["plan_blocks"]?.array, !rawBlocks.isEmpty {
+            // Structured plan_blocks from relay (5805b9a7): direct queue name, times, games, after (no emoji scraping).
+            for raw in planText.split(separator: "\n", omittingEmptySubsequences: false) {
+                let l = raw.trimmingCharacters(in: .whitespaces)
+                if l.hasPrefix("⚠️") { foot.append(l) }
+            }
+            for rb in rawBlocks {
+                let qName = rb["queue"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+                let after = rb["after"]?.string ?? ""
+                let games: [StatusPlanGame] = (rb["games"]?.array ?? []).map { rg in
+                    let gname = rg["name"]?.jsString ?? ""
+                    let hints = (rg["hints"]?.array ?? []).map { statusPlainPlanHint($0.jsString) }
+                    return StatusPlanGame(name: gname, hints: hints)
                 }
-                // a plan without the 东京 time (an older relay) gets it converted here: the page shows the phone's clock only
-                let t = time.trimmingCharacters(in: .whitespaces), tk = tokyo.trimmingCharacters(in: .whitespaces)
-                blocks.append(StatusPlanBlock(time: t,
-                                              tokyo: tk.isEmpty && statusTimeHHMM(t) != nil ? phoneHHMM(fromMachine: t, now: now) : tk,
-                                              queueName: nil, runsToday: true, games: []))
-                continue
-            }
-            // plan.py:674-675 ends a shift's block with 「⏻ 跑完自动关机」: it belongs to the block, not to its last game's
-            // hints, where it read as that game's setting (审查 C3)
-            if l.hasPrefix("⏻") {
-                if let b = blocks.indices.last {
-                    blocks[b].after = l.replacingOccurrences(of: "⏻", with: "").trimmingCharacters(in: .whitespaces)
+                let times = rb["times"]?.array ?? []
+                if times.isEmpty {
+                    blocks.append(StatusPlanBlock(time: "", tokyo: "", queueName: qName, runsToday: true, games: games, after: after))
+                } else {
+                    for rt in times {
+                        let t = rt["time"]?.string ?? ""
+                        let tkRaw = rt["tokyo"]?.string ?? ""
+                        let tk = tkRaw.isEmpty && statusTimeHHMM(t) != nil ? phoneHHMM(fromMachine: t, now: now) : tkRaw
+                        blocks.append(StatusPlanBlock(time: t, tokyo: tk, queueName: qName, runsToday: true, games: games, after: after))
+                    }
                 }
-                continue
             }
-            if l.hasPrefix("▸") {
-                guard !blocks.isEmpty else { continue }
-                blocks[blocks.count - 1].games.append(
-                    StatusPlanGame(name: l.replacingOccurrences(of: "▸", with: "").trimmingCharacters(in: .whitespaces), hints: []))
-                continue
+        } else {
+            for raw in planText.split(separator: "\n", omittingEmptySubsequences: false) {
+                let l = raw.trimmingCharacters(in: .whitespaces)
+                if l.isEmpty || l.hasPrefix("📅") { continue }
+                if l.hasPrefix("🕘") {
+                    let rest = l.replacingOccurrences(of: "🕘", with: "").trimmingCharacters(in: .whitespaces)
+                    var time = rest, tokyo = ""
+                    if let r = rest.range(of: "东京"), r.lowerBound > rest.startIndex,
+                       rest[rest.index(before: r.lowerBound)].isWhitespace {
+                        time = String(rest[..<r.lowerBound])
+                        tokyo = String(rest[r.upperBound...])
+                    }
+                    let t = time.trimmingCharacters(in: .whitespaces), tk = tokyo.trimmingCharacters(in: .whitespaces)
+                    blocks.append(StatusPlanBlock(time: t,
+                                                  tokyo: tk.isEmpty && statusTimeHHMM(t) != nil ? phoneHHMM(fromMachine: t, now: now) : tk,
+                                                  queueName: nil, runsToday: true, games: []))
+                    continue
+                }
+                if l.hasPrefix("⏻") {
+                    if let b = blocks.indices.last {
+                        blocks[b].after = l.replacingOccurrences(of: "⏻", with: "").trimmingCharacters(in: .whitespaces)
+                    }
+                    continue
+                }
+                if l.hasPrefix("▸") {
+                    guard !blocks.isEmpty else { continue }
+                    blocks[blocks.count - 1].games.append(
+                        StatusPlanGame(name: l.replacingOccurrences(of: "▸", with: "").trimmingCharacters(in: .whitespaces), hints: []))
+                    continue
+                }
+                if let b = blocks.indices.last, let g = blocks[b].games.indices.last { blocks[b].games[g].hints.append(statusPlainPlanHint(l)) }
+                else if blocks.isEmpty { foot.append(l) }
             }
-            if let b = blocks.indices.last, let g = blocks[b].games.indices.last { blocks[b].games[g].hints.append(statusPlainPlanHint(l)) }
-            else if blocks.isEmpty { foot.append(l) }   // view.js:229 `else if (!cur) foot.push(l)`
         }
         for i in blocks.indices {
-            let owners = blocks[i].games.compactMap { statusOwnerOf[$0.name] }.sorted().joined(separator: "|")
-            // the plan names no shift, only its games: two shifts running the same games both matched and the first won,
-            // so the second time row's switch sent skip_today for the first shift (edge audit 29). A tie is broken by
-            // 定时 (only scheduled shifts have time rows); one still tied gets no switch rather than the wrong one.
-            var hits = d.queues.filter { $0.scripts.sorted().joined(separator: "|") == owners }
-            if hits.count > 1 { hits = hits.filter { $0.scheduled } }
-            if hits.count == 1, let q = hits.first {
+            let matchedQueue: StatusQueue?
+            if let qn = blocks[i].queueName {
+                matchedQueue = d.queues.first { $0.name == qn } ?? d.queues.first { $0.name == statusCanonicalQueue(qn) }
+            } else {
+                let owners = blocks[i].games.compactMap { statusOwnerOf[$0.name] }.sorted().joined(separator: "|")
+                var hits = d.queues.filter { $0.scripts.sorted().joined(separator: "|") == owners }
+                if hits.count > 1 { hits = hits.filter { $0.scheduled } }
+                matchedQueue = hits.count == 1 ? hits.first : nil
+            }
+            if let q = matchedQueue {
                 let id = StatusSwitchID.queue(q.name)
                 let on = !skipped.contains(q.name)
                 if record { pending.liveVals[id] = .bool(on) }
@@ -391,6 +417,7 @@ extension StatusData {
         d.receipts = rcs.reversed().map { r in
             StatusReceipt(ok: r["ok"]?.truthy ?? false, text: r["text"]?.jsString ?? "", at: r["at"]?.jsString ?? "",
                           sent: r["sent"]?.jsString ?? "", action: r["action"]?.jsString ?? "",
+                          target: r["target"]?.string ?? "",
                           queued: r["queued"]?.truthy == true,
                           atLocal: phoneStamp(fromMachine: r["at"]?.jsString ?? ""),
                           sentLocal: (r["sent"]?.jsString).map { phoneStamp(fromMachine: $0) } ?? "")
@@ -411,7 +438,7 @@ extension StatusData {
         for i in d.receipts.indices {
             let r = d.receipts[i]
             guard r.action == "skip_today" || r.action == "unskip_today",
-                  let q = statusFirstQuoted(r.text) else { continue }
+                  let q = (!r.target.isEmpty ? r.target : statusFirstQuoted(r.text)) else { continue }
             let day = String(r.at.prefix(5)), key = day + "|" + q
             if day == todayMD { skipToday = true }
             // a queued skip (D207) has not run: it neither replaces the one before nor answers for today yet

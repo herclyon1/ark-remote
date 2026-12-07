@@ -176,4 +176,68 @@ import XCTest
                                       "serverId": .string("s")]))
         XCTAssertEqual(w.waveplates, 230, "240 less the 10 an hour from full; on the phone's clock it read 220")
     }
+
+    /// Wave G2 (A1-4): exact cmd_id matches only its own pending item even when two identical actions share the same second.
+    func testReceiptMatchesByExactCmdId() {
+        let now = nowSec()
+        let p = Pending(relay: .shared)
+        var e1 = master("AutoEssence/AutoEssenceMenu", sentAt: now)
+        e1.cmdId = "cid-aaa"
+        var e2 = master("AutoEssence/AutoEssenceMenu", sentAt: now)
+        e2.cmdId = "cid-bbb"
+        p.items = ["k1": e1, "k2": e2]
+        p.liveVals = ["k1": .string("a"), "k2": .string("a")]
+        let rQueued: JSONValue = .object([
+            "action": .string("set_master"), "ok": .bool(true), "text": .string("排队中"),
+            "at": .string("12-08 01:15"), "ts": .int(now), "cmd_id": .string("cid-aaa"), "queued": .bool(true),
+        ])
+        Relay.shared.snap = state(at: now, receipts: [rQueued])
+        p.reconcile()
+        if case .sent(let txt1) = p.tag(for: "k1") {
+            XCTAssertTrue(txt1.contains("排队中"), txt1)
+        } else {
+            XCTFail("expected queued tag for k1")
+        }
+        if case .sent(let txt2) = p.tag(for: "k2") {
+            XCTAssertFalse(txt2.contains("排队中"), "k2 must not be matched by k1's cmd_id receipt: \(txt2)")
+        } else {
+            XCTFail("expected waiting sent tag for k2")
+        }
+        // Now machine acts on cid-aaa (still liveVal == "a" != "b"): only k1 goes mismatch, k2 remains waiting!
+        let rActed: JSONValue = .object([
+            "action": .string("set_master"), "ok": .bool(true), "text": .string("已写入"),
+            "at": .string("12-08 01:15"), "ts": .int(now), "cmd_id": .string("cid-aaa"), "queued": .bool(false),
+        ])
+        Relay.shared.snap = state(at: now, receipts: [rQueued, rActed])
+        p.reconcile()
+        if case .mismatch = p.tag(for: "k1") {} else { XCTFail("expected mismatch for k1") }
+        if case .sent(let txt2) = p.tag(for: "k2") {
+            XCTAssertFalse(txt2.contains("排队中"), txt2)
+        } else {
+            XCTFail("k2 must stay waiting when only cid-aaa acted")
+        }
+    }
+
+    /// Wave G2 (A1-1): structured plan_blocks disambiguates two scheduled shifts running identical games directly by queue name.
+    func testStructuredPlanBlocksDisambiguateIdenticalGameQueues() throws {
+        let r = Relay.shared
+        r.setStatus("开机中 · 刚刚更新", "on", presence: .online)
+        r.snap = try JSONValue.parse("""
+            {"at": \(nowSec()),
+             "queues": [{"名": "早班", "定时": true, "脚本": ["MAA"]},
+                        {"名": "晚班", "定时": true, "脚本": ["MAA"]}],
+             "plan": "",
+             "plan_blocks": [
+               {"queue": "早班", "times": [{"time": "09:00", "tokyo": "10:00"}],
+                "games": [{"script": "MAA", "name": "明日方舟", "hints": ["刷 DS-2"]}], "after": "跑完自动关机"},
+               {"queue": "晚班", "times": [{"time": "21:30", "tokyo": "22:30"}],
+                "games": [{"script": "MAA", "name": "明日方舟", "hints": ["刷 DS-2"]}], "after": "跑完自动关机"}
+             ],
+             "relay": {"最近指令": []}}
+            """)
+        let d = StatusData.from(relay: r, live: Live.shared, stamina: StaminaStore.shared, pending: Pending.shared,
+                                currentQueue: "早班", estopAt: 0)
+        XCTAssertEqual(d.plan.map(\.queueName), ["早班", "晚班"])
+        XCTAssertEqual(d.plan.map(\.after), ["跑完自动关机", "跑完自动关机"])
+    }
 }

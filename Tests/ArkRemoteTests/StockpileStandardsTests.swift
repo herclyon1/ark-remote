@@ -140,9 +140,8 @@ import XCTest
         guard case .list(let sections, let foot) = page.content else { return XCTFail("not a list") }
         XCTAssertEqual(page.top?.selected, Self.mingheKey)
         XCTAssertEqual(page.top?.caption, "下一位六星，11-05 上线，专武「唤月」")
-        // her groups are named after her in the table (「明河」 repeated the picker's segment, HIG review 0.5.2): titled by
-        // what they are for, as 祀's
-        XCTAssertEqual(Array(sections.map(\.name).prefix(3)), ["干员养成", "武器养成", "多处共用"])
+        // Server (needtable.py since 0c6f3fee) emits canonical group names directly; client displays table groups verbatim.
+        XCTAssertEqual(Array(sections.map(\.name).prefix(3)), ["明河", "专武 唤月", "明河 + 专武 唤月"])
         XCTAssertEqual(page.top?.essence?.header, "基质刷取 · 唤月")
         XCTAssertEqual(page.top?.essence?.points, "源石研究园、供能高地、首墩、应龙关")
         XCTAssertFalse(essenceText(page.top).contains("玉中身"), essenceText(page.top))
@@ -269,5 +268,20 @@ import XCTest
                        "上线前按客户端预览表，棱柱和折金票含天赋树")
         XCTAssertNil(Stockpile.caveat("人份 = 库存 ÷ 祀满练所需（1→90 全突破；2026-10-15 上线的最新六星）"))
         XCTAssertNil(Stockpile.caveat(nil))
+
+        // Structured caveat from need.json (337c66ca) wins without bracket scraping
+        let gStructured: JSONValue = .object([
+            "rows": .array([.object(["id": .string("m1"), "name": .string("材料"), "group": .string("干员养成"), "have": .int(10), "need": .int(5), "servings": .double(2.0)])]),
+            "groups": .array([.string("干员养成")]),
+            "caveat": .string("结构化口径说明"),
+            "footnote": .string("普通脚注无双括号"),
+            "standard": .object(["name": .string("新干员")]),
+        ])
+        if case .list(let secs, let foot) = Stockpile.list(gStructured, .object(["取自": .string("12:00")]), err: "") {
+            XCTAssertEqual(secs.map(\.name), ["干员养成"])
+            XCTAssertTrue(foot.contains("新干员：结构化口径说明"), "\(foot)")
+        } else {
+            XCTFail("expected list")
+        }
     }
 }

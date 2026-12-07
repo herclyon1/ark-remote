@@ -159,6 +159,7 @@ struct InventoryGame: Codable, Sendable, Equatable {
     var error: String = ""
     var caliber: String?
     var footnote: String?
+    var caveat: String?
     var source: String?
     var built: String?
     var gameLevel: JSONValue?
@@ -180,7 +181,7 @@ struct InventoryGame: Codable, Sendable, Equatable {
     var rows: [InventoryRow] = []
 
     enum CodingKeys: String, CodingKey {
-        case game, gameId, error = "错误", caliber, footnote, source, built, gameLevel, sections, groups, useSource,
+        case game, gameId, error = "错误", caliber, footnote, caveat, source, built, gameLevel, sections, groups, useSource,
              originSource, lagMinutes, lagNote, standard, standards, next, nextError, box, boxUse, rows
     }
 }
@@ -537,6 +538,7 @@ enum InventoryCalc {
         if let ng = needGame {
             g.caliber = strOrNil(std?["caliber"]).flatMap { $0.isEmpty ? nil : $0 } ?? strOrNil(ng["caliber"])
             g.footnote = strOrNil(std?["footnote"]).flatMap { $0.isEmpty ? nil : $0 } ?? (strOrNil(ng["footnote"]) ?? "")
+            g.caveat = strOrNil(std?["caveat"]).flatMap { $0.isEmpty ? nil : $0 } ?? strOrNil(ng["caveat"])
             g.source = strOrNil(ng["source"])
             g.built = strOrNil(need?["built"])
             g.sections = strings(ng["sections"])

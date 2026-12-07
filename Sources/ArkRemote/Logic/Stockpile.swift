@@ -342,23 +342,6 @@ enum StockpileEmptyAction: Sendable, Equatable {
         return "需求表 \(m)月\(d)日 核对过最新六星"
     }
 
-    /// A section's title by what the materials are for. A standard counted from the client's preview table (明河 before
-    /// she is out) has no build steps, so the table groups her rows by owner and names the groups after her
-    /// (「明河」 / 「专武 唤月」 / 「明河 + 专武 唤月」): the first repeated the picker's segment just above it (HIG review
-    /// 0.5.2). Such a group is titled by its rows' `owner` the way 祀's groups read (干员… / 武器… / 多处共用); any other
-    /// group keeps the table's name.
-    static func groupTitle(_ name: String, owner: String?, standard: JSONValue?) -> String {
-        let who = standard?["name"]?.jsString ?? ""
-        let weapon = standard?["weapon"]?.string ?? ""
-        guard (!who.isEmpty && name.contains(who)) || (!weapon.isEmpty && name.contains(weapon)) else { return name }
-        switch owner {
-        case "干员": return "干员养成"
-        case "专武": return "武器养成"
-        case "干员 + 专武": return "多处共用"
-        default: return name
-        }
-    }
-
     /// Rows came back but none has a group: the need table's grouping does not match, not 森空岛 (Inventory.needLacks wording).
     static let ungrouped = "需求表里终末地的材料都没有分组，和这次读到的库存对不上（不是森空岛回报的），列不出来"
 
@@ -393,9 +376,7 @@ enum StockpileEmptyAction: Sendable, Equatable {
         var sections: [StockSection] = []
         for s in groups {
             let sorted = Array(s.rows.enumerated()).map { ($0.offset, $0.element) }.sorted(by: less).map { $0.1 }
-            var title = groupTitle(s.name, owner: s.rows.first?["owner"]?.string, standard: g["standard"])
-            if sections.contains(where: { $0.name == title }) { title = s.name }   // ids stay unique
-            sections.append(StockSection(name: title, rows: sorted.map { row($0, &nf) }))
+            sections.append(StockSection(name: s.name, rows: sorted.map { row($0, &nf) }))
         }
         let box: JSONValue? = (g["box"]?["id"]?.truthy ?? false) ? g["box"] : nil
         if let box, let own = rows.first(where: { $0["id"]?.jsString == box["id"]?.jsString }),
@@ -415,8 +396,10 @@ enum StockpileEmptyAction: Sendable, Equatable {
         if nf.usedK { foot.append("k = 千") }
         if let lag = g["lagNote"], lag.truthy { foot.append(lag.jsString) }
         let std = g["standard"]
-        // a standard counted from the client's preview table (明河 before she is out) says so in its own footnote
-        if let c = caveat(g["footnote"]?.string) {
+        // Prefer structured `caveat` from need.json (337c66ca); fall back to legacy bracket parsing only when absent.
+        let structuredCaveat = g["caveat"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        let previewCaveat = structuredCaveat ?? (g["caveat"] == nil ? caveat(g["footnote"]?.string) : nil)
+        if let c = previewCaveat {
             let who = std?["name"]?.string ?? ""
             foot.append(who.isEmpty ? c : "\(who)：\(c)")
         }
