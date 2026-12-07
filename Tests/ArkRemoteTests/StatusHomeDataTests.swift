@@ -45,7 +45,9 @@ import XCTest
         for state in State.allCases {
             let r = Relay.shared, s = StaminaStore.shared
             r.snap = try Self.snap(state, monthCardLast: last)
-            (r.statusText, r.statusState) = state == .off ? ("关机 · 20 分钟前", "off") : ("实时 · 开机中", "on")
+            r.setStatus(state == .off ? "关机 · 20 分钟前" : "实时 · 开机中",
+                        state == .off ? "off" : "on",
+                        presence: state == .off ? .machineOff : .online)
             s.data = Self.reading(state)
             s.takenMs = nowMs()
             let d = StatusData.from(relay: r, live: Live.shared, stamina: s, pending: Pending.shared,

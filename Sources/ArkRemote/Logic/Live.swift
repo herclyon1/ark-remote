@@ -183,14 +183,14 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// The 刷新 action: ask the machine for a fresh state and give a verdict with its basis.
     func ping(minAt: Int? = nil) async {
         guard let cfg = relay.config, !cfg.topic.isEmpty, !cfg.pin.isEmpty else {
-            relay.setStatus("还没设置信箱，先去设置里填", "off")
+            relay.setStatus("还没设置信箱，先去设置里填", "off", presence: .error)
             return
         }
         // one ping at a time (刷新 tile, pull to refresh, the ping 2 s after a save): two at once each sent `refresh` twice
         // (four states out of ntfy's 250 a day), the later one cleared pingLatest under the first, and the first to end
         // set busy false while the other still ran (edge audit 9). The running one answers this tap too.
         guard !busy else { return }
-        relay.setStatus("正在问机器…", "")
+        relay.setStatus("正在问机器…", "", presence: .unknown)
         busy = true
         // stamina: asked at the same time as the machine (an action repeated within a minute reuses the last answer)
         let stam: Task<Void, Never>? = refreshStamina.map { f in Task { @MainActor in await f() } }
@@ -223,7 +223,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         defer { es.close() }
 
         do { try await relay.send(.object(["action": .string("refresh")])) } catch {
-            relay.setStatus("发不出去：" + Self.why(error), "off")
+            relay.setStatus("发不出去：" + Self.why(error), "off", presence: .error)
             return
         }
 
@@ -246,7 +246,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                relay.snapAt == nil || bAt > Double(relay.snapAt ?? 0) {
                 relay.adopt(b)
                 let a = relay.serverNowMs() - bAt * 1000
-                relay.setStatus(a < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on")
+                relay.setStatus(a < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on", presence: .online)
                 return
             }
             if !resent && RecKit.mono() - t0 > 4000 {
@@ -272,18 +272,18 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         guard let b = best, let bAt = Self.atOf(b) else {
             _ = try? await relay.latestState(since: "2h")
             if let note = relay.pinMismatchNote() {
-                relay.setStatus(note, "off")
+                relay.setStatus(note, "off", presence: .error)
                 return
             }
             let lb = lastBeat()
-            relay.setStatus(lb.isEmpty ? "关机 · 还没有过心跳" : "关机 · 最后心跳 \(lb)", "off")
+            relay.setStatus(lb.isEmpty ? "关机 · 还没有过心跳" : "关机 · 最后心跳 \(lb)", "off", presence: .machineOff)
             return
         }
         let age = relay.serverNowMs() - bAt * 1000
-        if age < Self.justMs { relay.setStatus("开机中 · 刚刚更新", "on"); return }
-        if age < Self.freshMs { relay.setStatus("开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on"); return }
+        if age < Self.justMs { relay.setStatus("开机中 · 刚刚更新", "on", presence: .online); return }
+        if age < Self.freshMs { relay.setStatus("开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on", presence: .online); return }
         sawHb(bAt * 1000)
-        relay.setStatus("关机 · 没应答刷新 · 最后心跳 \(lastBeat())", "off")
+        relay.setStatus("关机 · 没应答刷新 · 最后心跳 \(lastBeat())", "off", presence: .machineOff)
     }
 
     /// The ping stream's onmessage: keep the newest state whose PIN matches (chunked states are joined).
@@ -318,20 +318,20 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             let freshest = max(relay.snapAt ?? 0, safeInt(lastHb / 1000) ?? 0, hbRunAt)
             if freshest > 0 {
                 let ageMs = relay.serverNowMs() - Double(freshest) * 1000
-                relay.setStatus(ageMs < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · \(ago(freshest))更新", "on")
+                relay.setStatus(ageMs < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · \(ago(freshest))更新", "on", presence: .online)
             } else {
-                relay.setStatus("开机中", "on")
+                relay.setStatus("开机中", "on", presence: .online)
             }
         } else if nowMs() < pendingUntil {
-            relay.setStatus("正在确认是否在线…", "")
+            relay.setStatus("正在确认是否在线…", "", presence: .unknown)
         } else if offline() {
             // when we cannot connect, say only that. The machine may be on; the words just cannot get through.
             relay.setStatus(relay.snapAt.map { "连不上 · 先看看你这边有没有网 · 最后状态 \(ago($0))" }
-                            ?? "连不上 · 先看看你这边有没有网", "")
+                            ?? "连不上 · 先看看你这边有没有网", "", presence: .unknown)
         } else if !lastBeat().isEmpty {
-            relay.setStatus("关机 · 最后心跳 \(lastBeat())", "off")   // offline wording set by 验收 2026-09-18
+            relay.setStatus("关机 · 最后心跳 \(lastBeat())", "off", presence: .machineOff)   // offline wording set by 验收 2026-09-18
         } else {
-            relay.setStatus("关机 · 还没有过心跳", "off")
+            relay.setStatus("关机 · 还没有过心跳", "off", presence: .machineOff)
         }
     }
 

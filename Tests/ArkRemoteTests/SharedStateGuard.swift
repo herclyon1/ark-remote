@@ -10,6 +10,7 @@ import XCTest
     let snap: JSONValue?
     let statusText: String
     let statusState: String
+    let presence: Relay.MachinePresence
     let tokens: JSONValue?
     let data: StaminaReading?
     let at: Double
@@ -25,6 +26,7 @@ import XCTest
         snap = r.snap
         statusText = r.statusText
         statusState = r.statusState
+        presence = r.presence
         tokens = s.tokens
         data = s.data
         at = s.at
@@ -41,6 +43,7 @@ import XCTest
         r.snap = snap
         r.statusText = statusText
         r.statusState = statusState
+        r.presence = presence
         s.tokens = tokens
         s.data = data
         s.at = at

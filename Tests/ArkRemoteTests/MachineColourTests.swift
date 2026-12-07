@@ -32,11 +32,17 @@ import XCTest
         let guardState = SharedStateGuard()
         defer { guardState.restore() }
         let r = Relay.shared
-        for (text, state, on) in [("实时 · 开机中", "on", true), ("关机 · 20 分钟前", "off", false), ("正在确认是否在线…", "", false)] {
-            (r.statusText, r.statusState) = (text, state)
+        for (text, state, presence, on, off) in [
+            ("实时 · 开机中", "on", Relay.MachinePresence.online, true, false),
+            ("已断电 · 20 分钟前", "off", Relay.MachinePresence.machineOff, false, true),
+            ("关机？PIN 不对", "off", Relay.MachinePresence.error, false, false),
+            ("正在确认是否在线…", "", Relay.MachinePresence.unknown, false, false),
+        ] {
+            r.setStatus(text, state, presence: presence)
             let d = StatusData.from(relay: r, live: Live.shared, stamina: StaminaStore.shared, pending: Pending.shared,
                                     currentQueue: "", estopAt: 0)
             XCTAssertEqual(d.dotOn, on, text)
+            XCTAssertEqual(d.machineOff, off, text)
         }
     }
 

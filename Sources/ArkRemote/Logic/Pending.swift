@@ -396,7 +396,7 @@ struct PendingBar: Sendable, Equatable {
         defer { resending.remove(key) }
         let body: JSONValue
         if p.src == "relay" || p.src == "wb" {
-            body = Self.skipDayNow(p.body ?? .null)   // a skip's day is today's when it goes again (审查 B10)
+            body = p.body ?? .null
         } else if p.src == "master" {
             body = .object(["action": .string("set_master"), "confirmed": .bool(true), "game": .string(p.owner),
                             "path": .string(p.path), "value": p.to])

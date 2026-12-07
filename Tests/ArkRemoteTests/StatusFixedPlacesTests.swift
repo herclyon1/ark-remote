@@ -43,7 +43,7 @@ import XCTest
             for (name, reading) in readings {
                 let r = Relay.shared, s = StaminaStore.shared
                 r.snap = try Self.snap(early: scripts)
-                (r.statusText, r.statusState) = ("实时 · 开机中", "on")
+                r.setStatus("实时 · 开机中", "on", presence: .online)
                 s.data = reading
                 s.takenMs = nowMs()
                 let d = StatusData.from(relay: r, live: Live.shared, stamina: s, pending: Pending.shared,

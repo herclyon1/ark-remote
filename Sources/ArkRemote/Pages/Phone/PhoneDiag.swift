@@ -222,10 +222,9 @@ struct SelfCheckItem: Sendable, Equatable {
         out.append(SelfCheckItem(name: "实时消息", ok: pushMs != nil,
                                  detail: pushMs.map { "\($0) ms 连上" } ?? "8 秒内没连上"))
 
-        // 5. the machine, as the status line has it now. Off is its normal state at night, not a failure: only a line
-        // that is neither on nor the 「关机 · …」 verdict (connection trouble) is marked
-        let on = relay.statusState == "on"
-        let off = relay.statusState == "off" && relay.statusText.hasPrefix("关机")
+        // 5. the machine, driven by strong-typed MachinePresence (not display wording).
+        let on = relay.presence == .online
+        let off = relay.presence == .machineOff
         out.append(SelfCheckItem(name: "机器", ok: on,
                                  detail: on ? "开着" : off ? "关着（开机后会自动连上）"
                                      : (relay.statusText.isEmpty ? "还没问过" : relay.statusText),

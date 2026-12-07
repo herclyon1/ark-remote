@@ -256,12 +256,15 @@ struct UpdateBanner: View {
         case .confirming:
             return "在系统弹出的界面里点「安装」。关掉了的话，点「继续安装」再打开，不用重新下载。"
         case .failed:
-            // Only promise resume / reuse when a partial or complete file actually exists from this download.
+            // Driven by actual cached/partial file state, never by matching Kotlin error text prefixes.
             return update.message.map { msg in
-                if msg.hasPrefix("下载没完成") {
-                    return update.downloadedBytes > 0 ? msg + "。下好的部分留着，重试会接着下。" : msg
+                if update.hasCachedApk {
+                    return msg + "。安装包留着，重试不用重新下载。"
                 }
-                return update.hasCachedApk ? msg + "。安装包留着，重试不用重新下载。" : msg
+                if update.downloadedBytes > 0 {
+                    return msg + "。下好的部分留着，重试会接着下。"
+                }
+                return msg
             }
         case .idle:
             return nil

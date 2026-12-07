@@ -76,4 +76,17 @@ import XCTest
         XCTAssertEqual(StaminaStore.shared.tokens, before)
         XCTAssertNil(StaminaStore.shared.tokens?["kuro"])
     }
+
+    func testSanitizeUndefinedRoleIdAndKuroHTTPErrorAuthCheck() {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        StaminaStore.shared.saveTokens(.object([
+            "kuro": .object(["token": .string("TK"), "roleId": .string("undefined"), "serverId": .string("undefined")])
+        ]))
+        XCTAssertEqual(StaminaStore.shared.tokens?["kuro"]?["roleId"]?.string, "")
+        XCTAssertEqual(StaminaStore.shared.tokens?["kuro"]?["serverId"]?.string, "")
+        XCTAssertTrue(KuroHTTPError(httpStatus: 200, apiCode: 220, detail: "请登录").isAuthExpired)
+        XCTAssertTrue(KuroHTTPError(httpStatus: 401, apiCode: nil, detail: "HTTP 401").isAuthExpired)
+        XCTAssertFalse(KuroHTTPError(httpStatus: 200, apiCode: 1001, detail: "操作频繁 220ms").isAuthExpired)
+    }
 }

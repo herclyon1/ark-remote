@@ -79,6 +79,15 @@ struct SklandHTTPError: LocalizedError, Sendable {
     var errorDescription: String? { detail }
 }
 
+/// Structured HTTP / API error from 库街区 (replaces fragile message substring checks like `.contains("220")`).
+struct KuroHTTPError: LocalizedError, Sendable {
+    let httpStatus: Int
+    let apiCode: Int?
+    let detail: String
+    var errorDescription: String? { detail }
+    var isAuthExpired: Bool { httpStatus == 401 || apiCode == 220 }
+}
+
 /// JS `x || ""` for a string field.
 func jsStr(_ v: JSONValue?) -> String {
     guard let v, v.truthy else { return "" }
@@ -189,10 +198,24 @@ func stampFrom(_ epoch: Double?) -> String {
 
     // MARK: credentials in and out
 
+    /// Strip legacy JS-serialized `"undefined"` values once at token persistence boundary.
+    private static func sanitizeTokens(_ t: JSONValue) -> JSONValue {
+        guard case .object(var root) = t, case .object(var kuro) = root["kuro"] else { return t }
+        var changed = false
+        for key in ["roleId", "serverId"] {
+            if kuro[key]?.string == "undefined" {
+                kuro[key] = .string("")
+                changed = true
+            }
+        }
+        if changed { root["kuro"] = .object(kuro) }
+        return .object(root)
+    }
+
     @discardableResult
     func loadTokens() -> JSONValue? {
         if let raw = UserDefaults.standard.string(forKey: Self.tokensKey), let v = try? JSONValue.parse(raw), !v.isNull {
-            tokens = v
+            tokens = Self.sanitizeTokens(v)
         } else {
             tokens = nil
         }
@@ -200,8 +223,9 @@ func stampFrom(_ epoch: Double?) -> String {
     }
 
     func saveTokens(_ t: JSONValue) {
-        tokens = t
-        UserDefaults.standard.set(t.encodedString(), forKey: Self.tokensKey)
+        let clean = Self.sanitizeTokens(t)
+        tokens = clean
+        UserDefaults.standard.set(clean.encodedString(), forKey: Self.tokensKey)
     }
 
     /// `{...cur, key: value}`.
@@ -330,8 +354,7 @@ func stampFrom(_ epoch: Double?) -> String {
     }
 
     private static func is401(_ error: Error) -> Bool {
-        if let e = error as? SklandHTTPError { return e.status == 401 }
-        return errorMessage(error).contains("401")
+        (error as? SklandHTTPError)?.status == 401
     }
 
     func skRefresh(_ sk: JSONValue, force: Bool = false) async throws -> SkTokenSkew {
@@ -491,11 +514,14 @@ func stampFrom(_ epoch: Double?) -> String {
         var h = ["source": "android", "version": "3.1.3", "Content-Type": "application/x-www-form-urlencoded; charset=utf-8"]
         for (k, v) in headers { h[k] = v }
         let (body, status) = try await fetch(Self.kuroBase + path, "POST", h, Data(formEncode(data).utf8), false)
-        guard (200..<300).contains(status) else { throw AppError("库街区 HTTP \(status)") }
+        guard (200..<300).contains(status) else {
+            throw KuroHTTPError(httpStatus: status, apiCode: nil, detail: "库街区 HTTP \(status)")
+        }
         let j = try JSONValue.parse(body)
         if !(j["success"]?.truthy ?? false) || j["code"] != .int(200) {
+            let apiCode = j["code"].flatMap { safeInt($0.strictNumber) }
             let msg = [j["msg"], j["message"]].compactMap { $0 }.first(where: { $0.truthy })?.jsString
-            throw AppError(msg ?? ("code " + (j["code"]?.jsString ?? "undefined")))
+            throw KuroHTTPError(httpStatus: status, apiCode: apiCode, detail: msg ?? ("code " + (j["code"]?.jsString ?? "undefined")))
         }
         var d = j["data"] ?? .null
         if case .string(let s) = d, let parsed = try? JSONValue.parse(s) { d = parsed }
@@ -505,7 +531,6 @@ func stampFrom(_ epoch: Double?) -> String {
     func kuro(_ k: JSONValue) async -> WuwaStamina {
         do {
             var roleId = jsStr(k["roleId"]), serverId = jsStr(k["serverId"])
-            if roleId == "undefined" { roleId = "" }
             if roleId.isEmpty {
                 let roles = try await kuroPost("/gamer/role/list", ["token": jsStr(k["token"]), "devCode": jsStr(k["did"])], [("gameId", "3")])
                 guard let w = (roles.array ?? []).first(where: { $0["gameId"]?.strictNumber == 3 }) else {
@@ -542,7 +567,7 @@ func stampFrom(_ epoch: Double?) -> String {
                 } catch {
                     let msg = errorMessage(error)
                     logger.info("kuro refresh skipped, using cached getData: \(msg)")
-                    if msg.contains("登录") || msg.contains("过期") || msg.contains("401") || msg.contains("220") {
+                    if let ke = error as? KuroHTTPError, ke.isAuthExpired {
                         throw error
                     }
                 }

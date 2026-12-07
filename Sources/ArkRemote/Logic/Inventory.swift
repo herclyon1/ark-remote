@@ -619,7 +619,7 @@ enum InventoryCalc {
             held = h
             Self.fill(&g, needRows, needGame, h)
         } catch {
-            let is401 = (error as? SklandHTTPError)?.status == 401 || errorMessage(error).contains("401")
+            let is401 = (error as? SklandHTTPError)?.status == 401
             if is401 && !forceRefresh {
                 stamina.invalidateSkRefreshCache()
                 return await endfield(sk, allowRetry: allowRetry, forceRefresh: true)

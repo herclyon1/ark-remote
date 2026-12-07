@@ -470,9 +470,19 @@ struct QueuedCmd: Equatable, Sendable {
     var snap: JSONValue?
     /// PIN-matched command envelopes read from the ntfy topic (Mac order-now.sh / other devices) newer than `snapAt`.
     var queuedCmds: [QueuedCmd] = []
+    /// Strong-typed machine presence for safety gates (estop / echo_farm) and self-check,
+    /// decoupled from display wording in `statusText`.
+    enum MachinePresence: String, Equatable, Sendable {
+        case unknown
+        case online
+        case machineOff
+        case error
+    }
+
     /// view.js setStatus(text, state): the status line and its dot ("on" / "off" / "").
     var statusText = ""
     var statusState = ""
+    var presence: MachinePresence = .unknown
     /// view.js ask(..., { single: true }): the alert for the page to present; nil when none is up.
     var alert: AlertNote?
     /// net.js pinScan.
@@ -568,9 +578,11 @@ struct QueuedCmd: Equatable, Sendable {
         }
     }
 
-    func setStatus(_ text: String, _ state: String) {
+    func setStatus(_ text: String, _ state: String, presence: MachinePresence? = nil) {
+        let p = presence ?? (state == "on" ? .online : (state == "off" ? .error : .unknown))
         if statusText != text { statusText = text }
         if statusState != state { statusState = state }
+        if self.presence != p { self.presence = p }
     }
 
     /// view.js ask(title, msg, "好", false, { single: true }). One alert at a time (view.js:46, UIAlertController presents
