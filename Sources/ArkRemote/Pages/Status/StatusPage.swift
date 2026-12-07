@@ -462,7 +462,7 @@ struct StatusPage: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 } else if seg.status == .running {
-                                    Text("运行中 · 已跑 \(elMins) 分 / 预计 \(estMins) 分")
+                                    Text(elMins > estMins ? "运行中 · 已跑 \(elMins) 分（原预计 \(estMins) 分）" : "运行中 · 已跑 \(elMins) 分 / 预计 \(estMins) 分")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 } else {

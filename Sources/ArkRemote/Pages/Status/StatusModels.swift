@@ -220,7 +220,14 @@ struct StatusActiveRun: Hashable {
         let active = segs[activeSegmentIndex]
         let el = elapsedSec(at: now)
         let denom = Double(max(60, max(active.estSec, el)))
-        return min(0.99, max(0.0, Double(el) / denom))
+        var frac = min(0.99, max(0.0, Double(el) / denom))
+        // Do not claim 99% while later subtasks in 「此刻在干」 are still pending (e.g. Monday weekly tasks).
+        if !steps.isEmpty, steps.contains(where: { $0.status == .pending }) {
+            let doneCount = steps.filter { $0.status == .done }.count
+            let stepCap = min(0.95, Double(doneCount + 1) / Double(steps.count))
+            frac = min(frac, stepCap)
+        }
+        return frac
     }
 
     func activeSegmentPercent(at now: Date = Date()) -> Int {
@@ -260,7 +267,11 @@ struct StatusActiveRun: Hashable {
         let segs = effectiveSegments
         if segs.count <= 1 { return remainingSec(at: now) }
         let active = segs[activeSegmentIndex]
-        let activeLeft = max(0, max(60, active.estSec) - elapsedSec(at: now))
+        var activeLeft = max(0, max(60, active.estSec) - elapsedSec(at: now))
+        if activeLeft == 0 {
+            let pendingSteps = steps.filter { $0.status == .pending }.count
+            if pendingSteps > 0 { activeLeft = pendingSteps * 180 }
+        }
         let pendingSum = segs.filter { $0.status == .pending }.reduce(0) { $0 + max(60, $1.estSec) }
         return activeLeft + pendingSum
     }
@@ -272,10 +283,7 @@ struct StatusActiveRun: Hashable {
     func shiftEtaClock(at now: Date = Date()) -> String {
         let segs = effectiveSegments
         if segs.count <= 1 { return etaClock() }
-        let active = segs[activeSegmentIndex]
-        let pendingSum = segs.filter { $0.status == .pending }.reduce(0) { $0 + max(60, $1.estSec) }
-        let activeEnd = max(Int(now.timeIntervalSince1970), startedAt + max(60, active.estSec))
-        return formatLocalDate(Date(timeIntervalSince1970: TimeInterval(activeEnd + pendingSum)), format: "HH:mm")
+        return formatLocalDate(Date(timeIntervalSince1970: TimeInterval(Int(now.timeIntervalSince1970) + shiftRemainingSec(at: now))), format: "HH:mm")
     }
 
     func remainingText(at now: Date = Date()) -> String {

@@ -312,9 +312,16 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         let isAlive = lastHb > 0 && (relay.serverNowMs() - lastHb < hbWindowMs())
         if alive != isAlive { alive = isAlive }
         if isAlive {
-            // 「 · 」 separates the parts of the device card's grey line: 「开机中 · 1 分钟前更新」. How often the machine reports is
-            // how the App works, not something to act on; Find My's device card says only the state and how fresh it is (P7)
-            relay.setStatus("开机中" + (relay.snapAt.map { " · \(ago($0))更新" } ?? ""), "on")
+            // 「 · 」 separates the parts of the device card's grey line: 「开机中 · 刚刚更新」 / 「开机中 · 1 分钟前更新」.
+            // Use the freshest proof-of-life timestamp among full state.json (snapAt) and live COS/ntfy heartbeat
+            // (lastHb / hbRunAt), so mid-shift opens never display a 40-minute-old state.json age after hb.json just arrived.
+            let freshest = max(relay.snapAt ?? 0, safeInt(lastHb / 1000) ?? 0, hbRunAt)
+            if freshest > 0 {
+                let ageMs = relay.serverNowMs() - Double(freshest) * 1000
+                relay.setStatus(ageMs < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · \(ago(freshest))更新", "on")
+            } else {
+                relay.setStatus("开机中", "on")
+            }
         } else if nowMs() < pendingUntil {
             relay.setStatus("正在确认是否在线…", "")
         } else if offline() {
@@ -328,11 +335,11 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         }
     }
 
-    /// 「我在看」: the machine beats at once on receipt. No answer within 8 s counts as off.
+    /// 「我在看」: the machine beats at once on receipt. No answer within 16 s counts as off.
     func askWatch() {
         guard let cfg = relay.config, !cfg.topic.isEmpty, !cfg.pin.isEmpty else { return }
         if !(lastHb > 0 && relay.serverNowMs() - lastHb < hbWindowMs()) {
-            pendingUntil = nowMs() + (cosHbSeen ? Self.confirmCosMs : Self.confirmMs)
+            pendingUntil = max(pendingUntil, nowMs() + Self.confirmCosMs)
         }
         updateLive()   // show 「正在确认…」 at once, so the old 「关机」 does not hang 5 more seconds
         let r = relay
@@ -346,7 +353,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                 // it counts, at most three times
                 let sent = RecKit.mono()
                 for at in Self.hbFollowUpMs {
-                    guard !Task.isCancelled, let me = self, me.foreground, me.cosHbSeen else { break }
+                    guard !Task.isCancelled, let me = self, me.foreground else { break }
                     let left = sent + at - RecKit.mono()
                     if left > 0 {
                         do { try await Task.sleep(nanoseconds: UInt64(left) * 1_000_000) } catch { break }
@@ -354,7 +361,7 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
                     guard !Task.isCancelled, me.foreground else { break }
                     let before = me.lastHb
                     await me.readCosHb()
-                    if me.lastHb > before { break }
+                    if !me.cosHbSeen || me.lastHb > before { break }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -581,7 +588,13 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
     /// Android keeps the process and the machine kept beating into ntfy's daily quota (edge audit 20).
     func becameVisible() async {
         guard relay.config != nil, foreground else { return }
+        // Immediately enter 「正在确认是否在线…」 and kick off `watch` in parallel with initial probes so opening
+        // mid-shift never flashes 「关机」 before the machine answers `watch`.
+        if !(lastHb > 0 && relay.serverNowMs() - lastHb < hbWindowMs()) {
+            pendingUntil = max(pendingUntil, nowMs() + Self.confirmCosMs)
+        }
         startLive()
+        askWatch()
         // the newest state the machine stored, once per open (no timer)
         let r = relay
         cosStateTask?.cancel()
@@ -594,12 +607,11 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         }
         // 并行读取 COS 最新状态、ntfy 心跳与 COS 心跳（含当前在跑脚本进度），首屏秒出在线与进度
         async let hbProbeTask: Void = probeHb()
-        async let cosHbTask: Void = readCosHb(show: false)
+        async let cosHbTask: Void = readCosHb(show: true)
         await hbProbeTask
         await cosHbTask
         guard foreground else { stopLive(); return }
         updateLive()
-        askWatch()
     }
 
     /// setInterval(updateLive, 5000) and the 8-minute watch renewal while in the foreground.

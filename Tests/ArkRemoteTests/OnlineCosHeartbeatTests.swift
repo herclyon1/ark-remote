@@ -26,8 +26,40 @@ import XCTest
 
         await live.readCosHb()
         XCTAssertTrue(live.alive)
-        XCTAssertTrue(r.statusText.hasPrefix("开机中"), r.statusText)
+        XCTAssertEqual(r.statusText, "开机中 · 刚刚更新", r.statusText)
         XCTAssertTrue(live.cosHbSeen)
+    }
+
+    /// Regression 2026-12-07: when state.json is 40 minutes old mid-shift but live COS hb.json just arrived with the
+    /// running script progress, the top device card must show 「开机中 · 刚刚更新」 instead of 「开机中 · 40 分钟前更新」.
+    func testFreshHeartbeatOverridesStaleSnapshotAge() async {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        let r = relay()
+        let oldSnapAt = nowSec() - 40 * 60
+        r.adopt(.object(["at": .int(oldSnapAt)]))
+        let beatAt = nowSec() - 3
+        r.fetchHb = hb(#"{"at": \#(beatAt), "every": 30, "cos_every": 30, "run": {"script": "OK-WW", "started": \#(oldSnapAt), "at": \#(beatAt)}}"#)
+        let live = Live(relay: r)
+
+        await live.readCosHb()
+        XCTAssertTrue(live.alive)
+        XCTAssertEqual(r.statusText, "开机中 · 刚刚更新", r.statusText)
+    }
+
+    /// Regression 2026-12-07: while pendingUntil is active on open, a stale COS heartbeat must stay in
+    /// 「正在确认是否在线…」 instead of flashing 「关机」 before the watch reply lands.
+    func testPendingConfirmDoesNotFlashOfflineOnStaleHb() async {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        let r = relay()
+        r.fetchHb = hb(#"{"at": \#(nowSec() - 40 * 60), "every": 30, "cos_every": 30}"#)
+        let live = Live(relay: r)
+        live.pendingUntil = nowMs() + Live.confirmCosMs
+
+        await live.readCosHb()
+        XCTAssertFalse(live.alive)
+        XCTAssertEqual(r.statusText, "正在确认是否在线…", r.statusText)
     }
 
     /// One older than 2 × cos_every + 30 s does not count: a machine whose power was cut must not read as on.
