@@ -21,19 +21,21 @@ enum EWValue: Hashable, Sendable, Decodable {
         if let b = try? c.decode(Bool.self) { self = .bool(b); return }
         if let n = try? c.decode(Double.self) { self = .number(n); return }
         if let s = try? c.decode(String.self) { self = .text(s); return }
-        if let a = try? c.decode([EWValue].self) { self = .list(a.map { $0.key }); return }
+        if let a = try? c.decode([EWValue].self) { self = .list(a.compactMap { $0 == .null ? nil : $0.key }); return }
         if let d = try? c.decode([String: EWValue].self) { self = .boxes(d.mapValues { $0.key }); return }
         self = .null
     }
 
     var key: String {
         switch self {
-        case .null: return "null"
+        case .null: return ""
         case .bool(let b): return b ? "true" : "false"
-        case .number(let n): return n == n.rounded() && abs(n) < 1e15 ? String(Int(n)) : String(n)
+        case .number(let n):
+            guard n.isFinite else { return "" }
+            return n == n.rounded() && abs(n) < 1e15 ? String(Int(n)) : String(n)
         case .text(let s): return s
         case .list(let a): return a.joined(separator: ",")
-        case .boxes: return "[object Object]"
+        case .boxes: return ""
         }
     }
 

@@ -79,4 +79,54 @@ final class StatusTextTests: XCTestCase {
         XCTAssertEqual(v.split(separator: " ").count, 3)
         XCTAssertEqual(v.split(separator: " ").first.map(String.init), "雪\u{2060}落\u{2060}无\u{2060}声\u{2060}之\u{2060}愿")
     }
+
+    /// 4-25: JSON null / non-finite / object values must never leak literal "null", "[object Object]", or "NaN" to UI.
+    @MainActor
+    func testJsonAndEWNullNeverLeakLiteralNullToUI() throws {
+        XCTAssertEqual(JSONValue.null.jsString, "")
+        XCTAssertEqual(JSONValue.object(["a": .int(1)]).jsString, "")
+        XCTAssertEqual(JSONValue.double(.nan).jsString, "")
+        XCTAssertEqual(JSONValue.double(.infinity).jsString, "")
+        XCTAssertEqual(EWValue.null.key, "")
+        XCTAssertEqual(EWValue.null.display, "")
+        XCTAssertEqual(EWValue.boxes(["k": "v"]).key, "")
+        XCTAssertEqual(EWValue.number(.nan).key, "")
+
+        let masterJSON = """
+        {"values": {"A/Null": null, "A/List": ["x", null, "y"], "A/Box": {"k1": null, "k2": "ok"}}}
+        """
+        let m = try XCTUnwrap(EWMaster(jsonString: masterJSON))
+        XCTAssertEqual(m.values["A/Null"]?.key, "")
+        XCTAssertEqual(m.values["A/List"], .list(["x", "y"]))
+        XCTAssertEqual(m.values["A/Box"], .boxes(["k1": "", "k2": "ok"]))
+
+        // StatusMapping must not show literal "null" when relay fields or receipt subfields are JSON null.
+        let snap = try JSONValue.parse("""
+        {
+          "at": 1765240000,
+          "queues": [{"名": "日常早班", "定时": true, "脚本": ["MAA"], "时刻": ["09:00"]}],
+          "plan_blocks": [{"time": "09:00", "queue": "日常早班", "games": [{"name": "明日方舟", "hints": [null, "理智 1-7"]}]}],
+          "relay": {
+            "今天跳过": null,
+            "debug_mode": null,
+            "最近指令": [{"ok": true, "action": "set_master", "text": null, "at": null, "sent": null}]
+          }
+        }
+        """)
+        let relay = Relay()
+        relay.snap = snap
+        let pending = Pending(relay: relay)
+        let data = StatusData.from(relay: relay, live: Live.shared, stamina: StaminaStore.shared,
+                                   pending: pending, currentQueue: "日常早班", estopAt: 0)
+        XCTAssertEqual(data.plan.first?.runsToday, true)
+        XCTAssertFalse(data.plan.first?.games.first?.hints.contains("null") == true)
+        XCTAssertNil(data.debugModeUntil)
+        XCTAssertEqual(data.receipts.first?.text, "")
+        XCTAssertEqual(data.receipts.first?.at, "")
+        XCTAssertEqual(data.receipts.first?.sent, "")
+        let boxEdit = PendingEdit(label: "箱", src: "master", owner: "MaaEnd", path: "P/Box",
+                                  from: .null, to: .object(["k": .null]), sentAt: 0)
+        XCTAssertFalse(pending.valueLabel(boxEdit, .object(["k": .null])).contains("null"))
+        XCTAssertTrue(pending.valueLabel(boxEdit, .object(["k": .null])).contains("（空）"))
+    }
 }

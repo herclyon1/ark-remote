@@ -587,7 +587,7 @@ struct PendingBar: Sendable, Equatable {
             }
         }
         func one(_ x: JSONValue) -> String {
-            if let hit = live.first(where: { $0.1.jsString == x.jsString }) {
+            if !x.isNull, let hit = live.first(where: { !$0.1.isNull && $0.1.jsString == x.jsString }) {
                 return yieldLabel(e.path, hit.0, x)
             }
             return valueZh[e.path]?[x.jsString] ?? Self.fmt(x)
@@ -597,7 +597,7 @@ struct PendingBar: Sendable, Equatable {
             let parts = o.keys.sorted().map { k -> String in
                 let x = o[k] ?? .null
                 let name = bx.first(where: { $0[1]?.string == k })?[0]?.string ?? k
-                return "\(name) \(x.string == "" ? "（空）" : x.jsString)"
+                return "\(name) \((x.isNull || x.string == "") ? "（空）" : x.jsString)"
             }
             return parts.isEmpty ? "（没改）" : parts.joined(separator: "、")
         }

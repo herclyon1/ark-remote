@@ -218,23 +218,23 @@ enum JSONValue: Codable, Sendable, Equatable {
         case .array, .object: return true
         }
     }
-    /// JS `String(x)`.
+    /// Safe display/comparison string: JSON `null`, objects, and non-finite numbers become `""` instead of literal `"null"` / `"[object Object]"` / `"NaN"`.
     var jsString: String {
         switch self {
-        case .null: return "null"
+        case .null: return ""
         case .bool(let b): return b ? "true" : "false"
         case .int(let i): return String(i)
         case .double(let d): return jsNumberString(d)
         case .string(let s): return s
         case .array(let a): return a.map { $0.isNull ? "" : $0.jsString }.joined(separator: ",")
-        case .object: return "[object Object]"
+        case .object: return ""
         }
     }
 }
 
-/// JS number → string for the values the relay sends (integers print without ".0").
+/// JS number → string for the values the relay sends (integers print without ".0"; non-finite numbers become `""`).
 func jsNumberString(_ d: Double) -> String {
-    if d.isNaN { return "NaN" }
+    if !d.isFinite { return "" }
     if d == d.rounded(), abs(d) < 1e15 { return String(Int(d)) }
     return String(d)
 }

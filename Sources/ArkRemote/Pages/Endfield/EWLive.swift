@@ -59,7 +59,7 @@ extension JSONValue {
         case .int(let i): return .number(Double(i))
         case .double(let d): return .number(d)
         case .string(let s): return .text(s)
-        case .array(let a): return .list(a.map { $0.jsString })
+        case .array(let a): return .list(a.compactMap { $0.isNull ? nil : $0.jsString })
         case .object(let o): return .boxes(o.mapValues { $0.jsString })
         }
     }
