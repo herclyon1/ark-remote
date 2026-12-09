@@ -63,7 +63,7 @@ def read_vendored_floors(repo_root: pathlib.Path) -> dict[str, tuple[int, int, i
         return {}
     text = pkg.read_text(encoding="utf-8")
     floors: dict[str, tuple[int, int, int]] = {}
-    for dep in ("skip", "skip-model"):
+    for dep in ("skip", "skip-model", "skip-foundation"):
         m = re.search(rf'{re.escape(dep)}\.git"\s*,\s*(?:from:\s*)?"(\d+\.\d+\.\d+)"', text)
         if m:
             v = parse_semver(m.group(1))
