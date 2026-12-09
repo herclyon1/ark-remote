@@ -173,6 +173,10 @@ androidComponents {
 // release. "By default, the source files for local unit tests are placed in module-name/src/test/."
 // (https://developer.android.com/training/testing/local-tests)
 dependencies {
+    // Same OkHttp BOM as SkipFoundation (skip-foundation/Skip/skip.yml): zero extra APK bytes, lets NtfyStreamer use
+    // Call.cancel() so close() aborts blocked chunked reads without deadlocking OpenJDK ChunkedInputStream.readLock.
+    implementation(platform("com.squareup.okhttp3:okhttp-bom:5.3.2"))
+    implementation("com.squareup.okhttp3:okhttp")
     testImplementation("junit:junit:4.13.2")
     // IdStateSaverTest composes skip-ui views on the JVM. Robolectric runs Android code in local tests ("Robolectric
     // ... lets you run your tests on the JVM", https://developer.android.com/training/testing/local-tests/robolectric);

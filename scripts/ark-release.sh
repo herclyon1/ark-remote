@@ -22,6 +22,7 @@ if [[ "${1:-}" == "--preflight" ]]; then
   cd "$REPO_ROOT"
   zsh -n "$CANONICAL"
   "$PY" "$REPO_ROOT/scripts/check-android-symbols.py"
+  "$PY" "$REPO_ROOT/scripts/check-vendored-skip-ui.py" "$REPO_ROOT"
   "$PY" "$PARITY" --no-fetch "$REPO_ROOT"
   "$PY" "$NATIVE_LINT_SCRIPT" "$REPO_ROOT"
   for SDK PLAT KEY in iphoneos iOS IPHONEOS_DEPLOYMENT_TARGET macosx macOS MACOSX_DEPLOYMENT_TARGET; do

@@ -82,4 +82,30 @@ class StreamReaderTest {
         assertEquals("HTTP 429", endedWith)
         server.close()
     }
+
+    @Test
+    fun closeEndsAStreamBlockedWaitingForResponseHeaders() {
+        val accepted = CountDownLatch(1)
+        val server = ServerSocket(0)
+        thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = s.getInputStream().bufferedReader()
+                    while (true) { val l = input.readLine() ?: break; if (l.isEmpty()) break }
+                    accepted.countDown()
+                    Thread.sleep(30_000)
+                }
+            }
+        }
+        val ended = CountDownLatch(1)
+        var endedWith: String? = null
+        val r = StreamReader("http://127.0.0.1:${server.localPort}/t/json",
+            onLine = { }, onEnd = { endedWith = it; ended.countDown() })
+        thread(isDaemon = true) { r.run() }
+        assertTrue("server accepted request", accepted.await(5, TimeUnit.SECONDS))
+        r.close()
+        assertTrue("close() aborts pending response header read", ended.await(5, TimeUnit.SECONDS))
+        assertEquals("closed", endedWith)
+        server.close()
+    }
 }
