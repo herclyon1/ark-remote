@@ -427,11 +427,7 @@ struct EWTagLine: View {
                     Text(verbatim: text)
                         .font(.footnote)
                         .foregroundStyle(tag.bad ? Color.red : Color.secondary)   // the 10 h line has a button but stays grey (class "sent")
-                    if let key = tag.resendKey {
-                        Button("再发一次") { onResend(key) }
-                            .font(.footnote)
-                            .buttonStyle(.borderless)
-                    }
+                    if let key = tag.resendKey { ResendButton { onResend(key) } }
                 }
             }
         }

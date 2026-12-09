@@ -13,6 +13,25 @@ func warningLabel(_ text: String) -> some View {
     }
 }
 
+/// 「再发一次」 under a sent change, tappable over a control's height, not the ~18 pt of its words (HIG Accessibility:
+/// 44x44 pt). One view for the 状态 switches and the game pages' rows: 0.5.11 sized the 状态 one only, and the 方舟 /
+/// 终末地 / 鸣潮 rows kept the word-sized target.
+struct ResendButton: View {
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .body) var minTap: CGFloat = 44
+
+    var body: some View {
+        Button(action: action) {
+            Text("再发一次").font(.footnote)
+                .frame(minHeight: minTap)
+                #if !os(Android)
+                .contentShape(Rectangle())   // a Compose clickable is whole already
+                #endif
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
 /// A picture from the asset catalog that the text beside it already names: hidden from screen readers (HIG VoiceOver,
 /// as above). iOS: `Image(decorative:bundle:)` ("SwiftUI ignores this image for accessibility purposes."). skip-fuse-ui
 /// marks that initializer unavailable (SkipSwiftUI Image.swift:154), and skip-ui draws a named image on Android with no

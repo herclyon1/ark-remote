@@ -190,7 +190,8 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         // (four states out of ntfy's 250 a day), the later one cleared pingLatest under the first, and the first to end
         // set busy false while the other still ran (edge audit 9). The running one answers this tap too.
         guard !busy else { return }
-        relay.setStatus("正在问机器…", "", presence: .unknown)
+        // a beating machine keeps its green 「开机中」 (a grey dot on every refresh read as a flash of 「离线」)
+        if !alive { relay.setStatus("正在问机器…", "", presence: .unknown) }
         busy = true
         // stamina: asked at the same time as the machine (an action repeated within a minute reuses the last answer)
         let stam: Task<Void, Never>? = refreshStamina.map { f in Task { @MainActor in await f() } }
@@ -223,7 +224,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         defer { es.close() }
 
         do { try await relay.send(.object(["action": .string("refresh")])) } catch {
-            relay.setStatus("发不出去：" + Self.why(error), "off", presence: .error)
+            // this phone's action failed, not the machine: said under the title (Feedback), the device line keeps the
+            // heartbeat's verdict (it read 「发不出去」 with a grey dot over a running machine)
+            Feedback.status("刷新没发出去：" + Self.why(error))
+            updateLive()
             return
         }
 
@@ -245,8 +249,8 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             if let b = best, let bAt = Self.atOf(b), bAt >= floor, relay.serverNowMs() - bAt * 1000 < Self.freshMs,
                relay.snapAt == nil || bAt > Double(relay.snapAt ?? 0) {
                 relay.adopt(b)
-                let a = relay.serverNowMs() - bAt * 1000
-                relay.setStatus(a < Self.justMs ? "开机中 · 刚刚更新" : "开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on", presence: .online)
+                stateIsLife()
+                updateLive()
                 return
             }
             if !resent && RecKit.mono() - t0 > 4000 {
@@ -267,23 +271,13 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             }
         }
 
-        // the whole wait passed without a reply: judge by the age of the newest state and say why
+        // the whole wait passed without a fresh reply: keep the newest state, and let the heartbeat give the verdict (one
+        // basis, header). Judged by the state's age, a machine busy past the 11 s read 「关机」 while its beats kept coming
+        // and the 现在在跑 card stayed up, until updateLive's next tick turned it back (2026-12-09).
         if let b = best, let bAt = Self.atOf(b), relay.snapAt == nil || bAt > Double(relay.snapAt ?? 0) { relay.adopt(b) }
-        guard let b = best, let bAt = Self.atOf(b) else {
-            _ = try? await relay.latestState(since: "2h")
-            if let note = relay.pinMismatchNote() {
-                relay.setStatus(note, "off", presence: .error)
-                return
-            }
-            let lb = lastBeat()
-            relay.setStatus(lb.isEmpty ? "关机 · 还没有过心跳" : "关机 · 最后心跳 \(lb)", "off", presence: .machineOff)
-            return
-        }
-        let age = relay.serverNowMs() - bAt * 1000
-        if age < Self.justMs { relay.setStatus("开机中 · 刚刚更新", "on", presence: .online); return }
-        if age < Self.freshMs { relay.setStatus("开机中 · 在忙 · 状态 \(ago(safeInt(bAt) ?? 0))", "on", presence: .online); return }
-        sawHb(bAt * 1000)
-        relay.setStatus("关机 · 没应答刷新 · 最后心跳 \(lastBeat())", "off", presence: .machineOff)
+        if best == nil { _ = try? await relay.latestState(since: "2h") }   // counts pinScan for updateLive's PIN note
+        stateIsLife()
+        updateLive()
     }
 
     /// The ping stream's onmessage: keep the newest state whose PIN matches (chunked states are joined).
@@ -328,6 +322,9 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
             // when we cannot connect, say only that. The machine may be on; the words just cannot get through.
             relay.setStatus(relay.snapAt.map { "连不上 · 先看看你这边有没有网 · 最后状态 \(ago($0))" }
                             ?? "连不上 · 先看看你这边有没有网", "", presence: .unknown)
+        } else if relay.snap == nil, let note = relay.pinMismatchNote() {
+            // here, not once by whoever read the mailbox: this 5-s tick wrote 「关机」 over that note
+            relay.setStatus(note, "off", presence: .error)
         } else if !lastBeat().isEmpty {
             relay.setStatus("关机 · 最后心跳 \(lastBeat())", "off", presence: .machineOff)   // offline wording set by 验收 2026-09-18
         } else {
@@ -377,14 +374,10 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         guard let cfg = relay.config else { return }
         do {
             let (data, status) = try await httpFetch("\(ntfyBase)/\(cfg.topic)-hb/json?poll=1&since=90s&_=\(Int(nowMs()))") // one-shot
-            if status == 429 {
-                // ntfy rate limit: do NOT fake "off" or overwrite COS beats
-                logger.info("probeHb rate limited (429)")
-                return
-            }
+            // a 429 (ntfy's quota) or a 5xx is ntfy refusing, not this phone's network: the line must not turn to 「连不上 ·
+            // 先看看你这边有没有网」 (askWatch tells them apart the same way, isNetwork), nor overwrite COS beats
             guard (200..<300).contains(status) else {
                 logger.info("probeHb HTTP \(status)")
-                netOk = false
                 return
             }
             var hb: Double = 0, bye: Double = 0
@@ -595,15 +588,22 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         }
         startLive()
         askWatch()
-        // the newest state the machine stored, once per open (no timer)
-        let r = relay
+        // the newest state the machine stored and the mailbox, once per open (no timer), then the stamina with the 森空岛
+        // session that state hands over (an older one answered 401). The mailbox holds the commands sent elsewhere while
+        // the machine was off (Relay.queuedCmds): read only on the 状态 tab's first draw, a return from the background
+        // still showed the shift as running after a skip sent from the Mac (2026-12-06 22:09).
+        let r = relay, stamina = refreshStamina
         cosStateTask?.cancel()
         cosStateTask = Task { @MainActor [weak self] in
-            if await r.readCosState() {
-                guard !Task.isCancelled, let self, self.foreground else { return }
-                self.stateIsLife()
-                self.updateLive()
+            var got = await r.readCosState()
+            do { got = r.adopt(try await r.latestState()) || got } catch {
+                if Self.isCancel(error) { return }
+                if Self.isNetwork(error) { self?.netOk = false }
             }
+            guard !Task.isCancelled, let self, self.foreground else { return }
+            if got { self.stateIsLife() }
+            self.updateLive()
+            await stamina?()
         }
         // 并行读取 COS 最新状态、ntfy 心跳与 COS 心跳（含当前在跑脚本进度），首屏秒出在线与进度
         async let hbProbeTask: Void = probeHb()
@@ -639,6 +639,9 @@ import SkipFuse   // @Observable types only drive the Android UI with SkipFuse i
         cosStateTask?.cancel()
         cosStateTask = nil
         stopLive()
+        // what shows on the return, before becameVisible has asked: the old verdict drew 「关机」 over a machine that came on
+        // meanwhile for the first frames back (2026-12-07 10:29, 「离线状态短暂过后」)
+        if !alive { relay.setStatus("正在确认是否在线…", "", presence: .unknown) }
     }
 }
 

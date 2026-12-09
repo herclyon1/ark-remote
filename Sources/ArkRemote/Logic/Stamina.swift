@@ -348,7 +348,9 @@ func stampFrom(_ epoch: Double?) -> String {
             let j = try? JSONValue.parse(body)
             let msg = j?["message"]?.truthy == true ? j!["message"]!.jsString : ""
             let code = j?["code"].flatMap { safeInt($0.strictNumber) }
-            let detail = msg.isEmpty ? "森空岛 HTTP \(status)" : "森空岛 HTTP \(status)（\(msg)）"
+            // a 401 still there after skland() took the machine's newest session: said in words, not 「HTTP 401」 (12-06 21:34)
+            let detail = status == 401 ? "森空岛登录过期，游戏机换新登录后自动恢复"
+                : msg.isEmpty ? "森空岛 HTTP \(status)" : "森空岛 HTTP \(status)（\(msg)）"
             throw SklandHTTPError(status: status, code: code, detail: detail)
         }
     }

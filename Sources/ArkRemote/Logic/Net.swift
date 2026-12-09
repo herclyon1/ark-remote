@@ -574,6 +574,7 @@ struct QueuedCmd: Equatable, Sendable {
         if let cur = snapAt, cmd.ts <= cur { return }
         if !queuedCmds.contains(cmd) {
             queuedCmds.append(cmd)
+            queuedCmds.sort { $0.ts < $1.ts }   // the later command wins (StatusMapping), whichever read found it first
             if queuedCmds.count > 64 { queuedCmds.removeFirst(queuedCmds.count - 64) }
         }
     }
@@ -1088,8 +1089,9 @@ struct QueuedCmd: Equatable, Sendable {
         let msgs = try await readMessages(since: since)
         pinScan = PinScan()
         chunkBox.removeAll()
-        let curAt = snapAt ?? 0
-        queuedCmds = msgs.compactMap { Self.parseCmdEnvelope($0, pin: cfg.pin) }.filter { $0.ts > curAt }
+        // added to, not replaced: refresh reads back 2 h only, and dropped a skip sent from the Mac earlier while the machine
+        // was off (adopt strikes a command off once a newer state has it)
+        for c in msgs.compactMap({ Self.parseCmdEnvelope($0, pin: cfg.pin) }) { noteQueuedCmd(c) }
         for e in msgs.reversed() {
             guard let m = Self.envelope(e), m["kind"]?.string == "state" else { continue }
             pinScan.seen += 1

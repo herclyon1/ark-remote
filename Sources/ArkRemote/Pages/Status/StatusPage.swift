@@ -194,28 +194,16 @@ struct StatusPage: View {
         case .sent(let t, let again)?:
             HStack(spacing: 6) {
                 Text(t).font(.footnote).foregroundStyle(.secondary)
-                if again { resendButton(id) }
+                if again { ResendButton { actions.resend(id) } }
             }
         case .bad(let t)?:
             HStack(spacing: 6) {
                 Text(t).font(.footnote).foregroundStyle(.red)
-                resendButton(id)
+                ResendButton { actions.resend(id) }
             }
         case nil:
             EmptyView()
         }
-    }
-
-    /// 「再发一次」, tappable over a control's height, not the ~18 pt of its words (HIG: "Offer sufficiently sized controls").
-    private func resendButton(_ id: String) -> some View {
-        Button { actions.resend(id) } label: {
-            Text("再发一次").font(.footnote)
-                .frame(minHeight: minTap)
-                #if !os(Android)
-                .contentShape(Rectangle())   // a Compose clickable is whole already
-                #endif
-        }
-        .buttonStyle(.borderless)
     }
 
     // MARK: device card

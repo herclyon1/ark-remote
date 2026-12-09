@@ -35,31 +35,8 @@ struct StatusTab: View {
             .refreshable {
                 Task { @MainActor in await Live.shared.ping() }
             }
-            .task {
-                // first open (view.js boot :2928-2946): say what the cached state is, then ask the mailbox; a failure is said
-                // in words (no network ≠ machine off), and a mailbox full of states none of which match the PIN says so
-                if relay.statusText.isEmpty {
-                    relay.setStatus(relay.snapAt.map { "状态 \(ago($0))" } ?? "正在读取…", "")
-                }
-                do {
-                    // 先并行读 COS 最新状态（含最新森空岛 cred 与在跑状态）和信箱状态，避免冷启动用旧 cred 打出 401
-                    _ = await relay.readCosState()
-                    if let s = try await relay.latestState() {
-                        relay.adopt(s)
-                        Pending.shared.reconcile()
-                    }
-                    if relay.snap == nil, let note = relay.pinMismatchNote() {
-                        relay.setStatus(note, "off")
-                    }
-                } catch {
-                    // leaving the tab cancels this .task: that is no network failure (edge audit 8)
-                    if Live.isCancel(error) { return }
-                    let net = Live.isNetwork(error)
-                    if net { Live.shared.netOk = false }
-                    relay.setStatus("读不到信箱 · " + Live.why(error) + (net ? "，先看看你这边有没有网" : ""), "")
-                }
-                _ = await StaminaStore.shared.refresh()
-            }
+            // the mailbox, the state on COS and the stamina are read on every open (Live.becameVisible), not here: a line
+            // this tab wrote (「读不到信箱 · …」) stood over the heartbeat's verdict, and a return from the background read none
             .alert(ask?.title ?? "", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } })) {
                 if let a = ask {
                     // view.js ask(…, { single: true }): 「正在跑别的」 / 「发不出去」, one button, nothing sent.

@@ -65,10 +65,10 @@ import XCTest
         XCTAssertNil(ef.error)
         XCTAssertEqual(ef.current, 200)
 
-        // When no fresher cred is available, the real Skland message is preserved.
+        // When no fresher cred is available, the tile says so in words, not 「HTTP 401」 (12-06 21:34).
         store.onAuth401 = { nil }
         let (arkFail, _) = await store.skland(oldSk)
-        XCTAssertEqual(arkFail.error, "森空岛 HTTP 401（用户未登录）")
+        XCTAssertEqual(arkFail.error, "森空岛登录过期，游戏机换新登录后自动恢复")
     }
 
     func testSkland401OnSignedEndpointForceRefreshesToken() async {
@@ -211,9 +211,39 @@ import XCTest
             XCTFail("expected queued external command tag on 晚班")
         }
 
+        // A later unskip found first (live stream) and the earlier skip found after it (a mailbox read): the later one wins,
+        // and a second read does not drop what the first found (pingInner reads 2 h back only).
+        let unskip = QueuedCmd(ts: snapTs + 1800, body: .object(["action": .string("unskip_today"), "queue": .string("晚班")]))
+        r.queuedCmds = []
+        r.noteQueuedCmd(unskip)
+        if let parsed { r.noteQueuedCmd(parsed) }
+        XCTAssertEqual(r.queuedCmds.map(\.ts), [snapTs + 1200, snapTs + 1800])
+        let d2 = StatusData.from(relay: r, live: Live(relay: r), stamina: StaminaStore(), pending: Pending(relay: r),
+                                 currentQueue: "晚班", estopAt: 0)
+        XCTAssertEqual(d2.plan.first { $0.queueName == "晚班" }?.runsToday, true)
+
         // Once the machine boots and adopts a fresher snapshot, queuedCmds older than snapAt are pruned.
         r.adopt(.object(["at": .int(snapTs + 2400), "queues": .array([]), "relay": .object([:])]))
         XCTAssertTrue(r.queuedCmds.isEmpty)
+    }
+
+    /// 2026-12-07 10:29 「离线状态短暂过后刷新成在线」: back from the background, the first frames drew the verdict from before
+    /// (「关机」) until becameVisible asked again. Going to the background leaves 「正在确认」 instead; a beating machine keeps its line.
+    func testBackgroundLeavesNoStaleOffVerdict() {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        let r = Relay()
+        r.config = RelayConfig(topic: "t", pin: "1")
+        let live = Live(relay: r)
+        r.setStatus("关机 · 最后心跳 08:00", "off", presence: .machineOff)
+        live.stop()
+        XCTAssertEqual(r.statusText, "正在确认是否在线…")
+        XCTAssertEqual(r.presence, .unknown)
+
+        live.lastHb = r.serverNowMs()
+        live.updateLive()
+        live.stop()
+        XCTAssertEqual(r.presence, .online, r.statusText)
     }
 
     func testSegmentedPickerCleanVectorProgressBarAndLiveStepFields() throws {
