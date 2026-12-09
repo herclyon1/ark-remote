@@ -162,7 +162,7 @@ let schema: [SchemaSection] = [
         SchemaField(key: "理智药", path: "Info.MedicineNumb", type: "number",
                     hint: "一趟最多使用几瓶理智药。0＝不使用；999＝不限量"),
         SchemaField(key: "作战开关", path: "Task.IfFight", type: "bool",
-                    hint: "关掉后不刷关卡，只做基建、公招等日常"),
+                    hint: "关掉后不刷体力，只做基建、公招等日常"),
         SchemaField(key: "活动关优先", path: "Task.IfActivityFirst", type: "bool",
                     hint: "开着＝有活动就刷活动关，活动结束后自动回到上面那个固定关。开着时下面的序号才生效"),
         SchemaField(key: "活动关序号", path: "Task.ActivityStageIndex", type: "number",
@@ -213,7 +213,7 @@ let debugModeRule = "打开后每一趟跑完都不关机；到下次定时开�
 /// 下次跑完不关机 as the relay applies it (modes.py skip_armed / set_skip_shutdown): a one-shot mark with no time,
 /// spent when the next 早班/晚班 run finishes; the run after that shuts down. One line of what switching it on does
 /// (design rule 8, HIG Toggles: "Describe what it does when turned on"); the web's longer wording is not kept.
-let skipShutdownRule = "下一趟跑完不关机，再下一趟跑完照常关。"
+let skipShutdownRule = "下次跑完不关机，再下一趟跑完照常关。"
 
 /// 无音区结算截图: what switching it on does, one sentence (HIG Toggles: "Describe what it does when turned on, and people
 /// can infer the opposite."; the old 「开着：」 put a colon after the footer's 「无音区结算截图：」).

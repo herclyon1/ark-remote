@@ -71,6 +71,77 @@ import XCTest
         XCTAssertEqual(arkFail.error, "森空岛登录过期，游戏机换新登录后自动恢复")
     }
 
+    /// 4-17: 库街区 HTTP 401 / code 220 auto-refreshes via onKuroAuth401 (from COS state.json `密钥.kuro`) and retries once;
+    /// when refresh fails, surfaces plain-Chinese guidance instead of raw 「库街区 HTTP 401」 or 「code 220」.
+    func testKuro401AndCode220RecoversFromCosAndShowsPlainChineseError() async {
+        let saved = SharedStateGuard()
+        defer { saved.restore() }
+        let store = StaminaStore()
+        let now = Int(Relay.shared.serverNowMs() / 1000)
+
+        // 1. fromSnapshot adopts `密钥.kuro` (did + token) and preserves did if a later snapshot omits it.
+        let snapWithKuro: JSONValue = .object([
+            "密钥": .object([
+                "kuro": .object(["token": .string("kuro-tok-snap"), "did": .string("kuro-did-snap")]),
+            ]),
+        ])
+        XCTAssertTrue(store.fromSnapshot(snapWithKuro))
+        XCTAssertEqual(store.tokens?["kuro"]?["token"]?.string, "kuro-tok-snap")
+        XCTAssertEqual(store.tokens?["kuro"]?["did"]?.string, "kuro-did-snap")
+        XCTAssertFalse(store.fromSnapshot(snapWithKuro), "identical kuro snapshot must not trigger redundant write")
+
+        // 2. HTTP 401 recovers via onKuroAuth401 and returns live waveplates.
+        var recovered = 0
+        store.fetch = { url, _, headers, _, _ in
+            if headers["token"] == "kuro-old" {
+                return (Data(#"{"code":401,"msg":"unauthorized"}"#.utf8), 401)
+            }
+            if url.contains("/gamer/widget/game3/getData") {
+                let body = """
+                    {"success":true,"code":200,"data":{"serverTime":\(now),"energyData":{"cur":180,"total":240,"refreshTimeStamp":\(now + 3600)},"storeEnergyData":{"cur":100,"total":480},"weeklyData":{"cur":2,"total":3},"livenessData":{"cur":100,"total":100}}}
+                    """
+                return (Data(body.utf8), 200)
+            }
+            return (Data(#"{"success":true,"code":200,"data":{}}"#.utf8), 200)
+        }
+        let oldKuro: JSONValue = .object(["token": .string("kuro-old"), "did": .string("d1"), "roleId": .string("1001"), "serverId": .string("76402e5b20be2c39f095a152090afddc")])
+        let freshKuro: JSONValue = .object(["token": .string("kuro-fresh"), "did": .string("d1"), "roleId": .string("1001"), "serverId": .string("76402e5b20be2c39f095a152090afddc")])
+        store.onKuroAuth401 = {
+            recovered += 1
+            return freshKuro
+        }
+        let wwRecovered = await store.kuro(oldKuro)
+        XCTAssertEqual(recovered, 1)
+        XCTAssertNil(wwRecovered.error)
+        XCTAssertEqual(wwRecovered.waveplates, 230) // 240 - ceil(3600/360) = 230
+
+        // 3. API code 220 with HTTP 200 also triggers onKuroAuth401 auto-refresh.
+        store.fetch = { url, _, headers, _, _ in
+            if headers["token"] == "kuro-old" {
+                return (Data(#"{"success":false,"code":220,"msg":"登录已过期"}"#.utf8), 200)
+            }
+            let body = """
+                {"success":true,"code":200,"data":{"serverTime":\(now),"energyData":{"cur":200,"total":240,"refreshTimeStamp":\(now + 3600)},"storeEnergyData":{"cur":0,"total":480},"weeklyData":{"cur":3,"total":3},"livenessData":{"cur":100,"total":100}}}
+                """
+            return (Data(body.utf8), 200)
+        }
+        let wwRecovered220 = await store.kuro(oldKuro)
+        XCTAssertEqual(recovered, 2)
+        XCTAssertNil(wwRecovered220.error)
+        XCTAssertEqual(wwRecovered220.waveplates, 230)
+
+        // 4. Unrecoverable HTTP 401 & code 220 show plain-Chinese wording, never raw "库街区 HTTP 401" or "code 220".
+        store.onKuroAuth401 = { nil }
+        let wwFail220 = await store.kuro(oldKuro)
+        XCTAssertEqual(wwFail220.error, StaminaStore.kuroAuthExpiredText)
+        XCTAssertFalse((wwFail220.error ?? "").contains("HTTP 401"))
+        XCTAssertFalse((wwFail220.error ?? "").contains("code 220"))
+
+        store.fetch = { _, _, _, _, _ in (Data("unauthorized".utf8), 401) }
+        let wwFail401 = await store.kuro(oldKuro)
+        XCTAssertEqual(wwFail401.error, StaminaStore.kuroAuthExpiredText)
+    }
+
     func testSkland401OnSignedEndpointForceRefreshesToken() async {
         let saved = SharedStateGuard()
         defer { saved.restore() }
@@ -302,6 +373,10 @@ import XCTest
         XCTAssertEqual(statusPlainPlanHint("体力刷 凝素领域，出 贝币"), "刷体力 · 凝素领域，出贝币")
         XCTAssertEqual(statusPlainPlanHint("理智用于 基质刷取（源石研究园）"), "刷体力 · 基质（源石研究园）")
         XCTAssertEqual(statusPlainPlanHint("理智用于 钱币收集"), "刷体力 · 钱币收集")
+        XCTAssertEqual(statusPlainPlanHint("理智任务全部关闭"), "刷体力已关闭")
+        XCTAssertEqual(statusPlainPlanHint("理智任务明天不跑"), "明天不刷体力")
+        XCTAssertEqual(statusPlainPlanHint("清波片 模拟领域"), "刷体力 · 模拟领域")
+        XCTAssertEqual(statusPlainPlanHint("刷理智 1-7"), "刷体力 · 1-7")
 
         // 3. Skipped shift past its due time says 「今天已跳过」 (never 「今天这班已过」 or 「未启用定时」).
         let skippedPast = StatusPlanBlock(time: "21:30", tokyo: "22:30", queueName: "晚班", runsToday: false,

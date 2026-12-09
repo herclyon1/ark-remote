@@ -218,6 +218,16 @@ object AppUpdater {
             logger.warning("update: invalid APK or package mismatch for ${file.name}: ${info?.packageName}")
             return false
         }
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        if (!isUpgrade(archiveCode, info.versionName, BuildConfig.VERSION_CODE.toLong(), BuildConfig.VERSION_NAME)) {
+            logger.warning("update: rejected non-upgrade APK ${file.name} (code=${archiveCode}, name=${info.versionName}, current=${BuildConfig.VERSION_CODE}/${BuildConfig.VERSION_NAME})")
+            return false
+        }
         return true
     }
 
@@ -395,6 +405,19 @@ object AppUpdater {
         status == PackageInstaller.STATUS_FAILURE_ABORTED && session >= 0 && session == silentSession ->
             SessionResult.RETRY_WITH_CONFIRM
         else -> SessionResult.DISPATCH
+    }
+
+    /// 7-21 Anti-downgrade check for downloaded APK metadata: requires strictly higher versionCode and non-downgraded versionName.
+    internal fun isUpgrade(
+        archiveVersionCode: Long,
+        archiveVersionName: String?,
+        currentVersionCode: Long,
+        currentVersionName: String
+    ): Boolean {
+        if (archiveVersionCode <= currentVersionCode) return false
+        val name = archiveVersionName?.trim().orEmpty()
+        if (name.isNotEmpty() && isNewer(currentVersionName, name)) return false
+        return true
     }
 
     /// "0.10.0" > "0.9.1"; a suffix after "-" or "+" is ignored.

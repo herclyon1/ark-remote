@@ -12,6 +12,14 @@ import XCTest
 @MainActor final class AppUpdatePhaseTests: XCTestCase {
     func testPhasesOfOneUpdate() {
         let u = AppUpdate.shared
+        let prevVer = u.currentVersionProvider
+        let prevBuild = u.currentBuildProvider
+        u.currentVersionProvider = { "0.5.16" }
+        u.currentBuildProvider = { 71 }
+        defer {
+            u.currentVersionProvider = prevVer
+            u.currentBuildProvider = prevBuild
+        }
         u.installed()
         u.found(version: "0.9.0", canInstall: true)
         XCTAssertEqual(u.phase, .available)
@@ -52,5 +60,44 @@ import XCTest
         u.installed()
         XCTAssertEqual(u.phase, .idle)
         XCTAssertFalse(u.showsBanner, "a finished update leaves a notice")
+    }
+
+    /// 7-21: Anti-downgrade validation rejects equal/older version names and non-increasing build codes.
+    func testAntiDowngradeRejectsOlderOrEqualVersionAndBuildCode() {
+        let u = AppUpdate.shared
+        let prevVer = u.currentVersionProvider
+        let prevBuild = u.currentBuildProvider
+        u.currentVersionProvider = { "0.5.17" }
+        u.currentBuildProvider = { 72 }
+        defer {
+            u.currentVersionProvider = prevVer
+            u.currentBuildProvider = prevBuild
+            u.installed()
+        }
+        u.installed()
+        // Downgrade or equal version must stay idle.
+        u.found(version: "0.5.16", canInstall: true)
+        XCTAssertEqual(u.phase, .idle)
+        XCTAssertFalse(u.showsBanner)
+        u.found(version: "0.5.17", canInstall: true)
+        XCTAssertEqual(u.phase, .idle)
+        // Newer versionName with lower/equal buildCode must be rejected.
+        u.found(version: "0.5.18", canInstall: true, buildCode: 72)
+        XCTAssertEqual(u.phase, .idle)
+        u.found(version: "0.5.18", canInstall: true, buildCode: 70)
+        XCTAssertEqual(u.phase, .idle)
+        // Higher buildCode with older versionName must be rejected.
+        u.found(version: "0.5.16", canInstall: true, buildCode: 73)
+        XCTAssertEqual(u.phase, .idle)
+        // Legitimate upgrade passes.
+        u.found(version: "0.5.18", canInstall: true, buildCode: 73)
+        XCTAssertEqual(u.phase, .available)
+        XCTAssertEqual(u.version, "0.5.18")
+        // Once current version catches up, stale .available banner clears.
+        u.currentVersionProvider = { "0.5.18" }
+        u.currentBuildProvider = { 73 }
+        u.found(version: "0.5.18", canInstall: true, buildCode: 73)
+        XCTAssertEqual(u.phase, .idle)
+        XCTAssertFalse(u.showsBanner)
     }
 }

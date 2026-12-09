@@ -121,7 +121,7 @@ struct StatusPage: View {
                 // the control has no title and, since the 班次 list below shows every shift, nothing on this page
                 // changes when it is flipped: it picks the shift the game tabs edit and 现在跑一趟 runs (decision G1
                 // keeps the control). HIG Segmented controls: "affect an object, state, or view"; say which.
-                Text("选哪一班，方舟、终末地、鸣潮页改的就是这一班的设置，「现在跑一趟」也跑这一班。")
+                Text("选哪一班，方舟、终末地、鸣潮页改的就是这一班的安排，「现在跑一趟」也跑这一班。")
             }
         }
     }
@@ -468,7 +468,7 @@ struct StatusPage: View {
                 Spacer()
                 Text(run.shiftEtaText(at: now)).font(.footnote)
             }
-            Text("改「\(run.name)」设置会等它跑完生效，改其他游戏立即生效").font(.footnote).foregroundStyle(.secondary)
+            Text("改「\(run.name)」会等它跑完生效，改其他游戏立即生效").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -499,6 +499,31 @@ struct StatusPage: View {
                         Text("改正在跑的游戏会等它跑完生效，改其他游戏立即生效").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+            }
+        }
+        listSection("status-alarm-hold", ifLet: data.alarmHoldReason) { reason in
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("故障留机锁已开启").font(.subheadline)
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("解除故障留机锁") { confirm = actions.clearAlarmHold() }
+                    .modifier(StatusAsking(ask: $confirm, anchor: "alarm_hold", confirm: actions.confirm))
+            }
+        }
+        listSection("status-queued-cmds", if: !data.queuedCommands.isEmpty) {
+            Section {
+                ForEach(data.queuedCommands) { item in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(item.summary)
+                        Spacer()
+                        Text(item.atText).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            } header: {
+                Text("待执行指令")
+            } footer: {
+                Text(data.online ? "机器正在处理或等待当前游戏跑完后依次执行。" : "机器关机期间收到的指令，下次开机自动按顺序执行。")
             }
         }
         listSection("status-manual-shutdown", ifLet: data.manualShutdownQueue) { q in
@@ -709,9 +734,7 @@ struct StatusPage: View {
         #endif
     }
 
-    /// A shift's time. iOS: the row's largest words, as Clock › Alarms puts each alarm's time first and largest (his
-    /// iPhone Duo, 10-26 03:33), in the regular weight (HIG Typography "In general, avoid light font weights.", so not
-    /// Clock's thin digits; review 10-26 2-1). Android keeps the size of 快捷指令 › 自动化's 「At 7:00, daily」 (P6).
+    /// A shift's time: prominent on iOS (regular weight), headline on Android.
     private static var shiftTimeFont: Font {
         #if os(Android)
         return .headline
@@ -762,8 +785,7 @@ struct StatusPage: View {
     @ViewBuilder private func planRows(_ blocks: [StatusPlanBlock]) -> some View {
         ForEach(blocks) { b in
             if let q = b.queueName {
-                // 快捷指令's automation row (reference P6-快捷指令-自动化列表.png): the time in bold, under it the shift and what
-                // the switch does (HIG Toggles: "Clearly identify the setting the toggle affects"), the switch on the right
+                // Shift schedule row: time in bold, under it the shift and today's toggle state.
                 Toggle(isOn: Binding(get: { b.runsToday }, set: { actions.setRunsToday(q, $0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         // a skipped shift's row has its time from the shift's 时刻; only an older relay leaves it out

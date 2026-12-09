@@ -176,9 +176,9 @@ func ewCardName(_ title: String) -> String { title.components(separatedBy: " · 
 /// The task a card holds: its name without the game.
 func ewTaskName(_ title: String) -> String { ewCardName(title) }
 
-/// The row that pushes a card's EndfieldMorePage, and that page's title: 「基质刷取设置」, 「协议空间设置」, 「自动采集设置」.
+/// The row that pushes a card's EndfieldMorePage, and that page's title: 「基质刷取详情」, 「协议空间详情」, 「自动采集详情」.
 func ewMoreName(_ title: String) -> String {
-    ewTaskName(title) + "设置"
+    ewTaskName(title) + "详情"
 }
 
 /// The warnings as rows; `prefix` keeps their ids apart between pages.

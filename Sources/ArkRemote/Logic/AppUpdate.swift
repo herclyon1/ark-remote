@@ -51,8 +51,46 @@ import SwiftUI
     private(set) var message: String?
     /// 「以后」 hides the banner until the next open.
     private(set) var dismissed = false
+    /// Injectable current app version / build code providers for anti-downgrade guard and unit tests (7-21).
+    @ObservationIgnored var currentVersionProvider: () -> String = {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
+    }
+    @ObservationIgnored var currentBuildProvider: () -> Int? = {
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    }
 
     private init() {}
+
+    /// Semver compare matching Android AppUpdater.isNewer: "0.10.0" > "0.9.1"; suffixes after "-" or "+" ignored.
+    static func isNewerVersion(_ latest: String, than current: String) -> Bool {
+        func parts(_ raw: String) -> [Int] {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+            if let i = s.firstIndex(where: { $0 == "-" || $0 == "+" }) { s = String(s[..<i]) }
+            return s.split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let a = parts(latest), b = parts(current)
+        let n = max(a.count, b.count)
+        for i in 0..<n {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    /// 7-21 Anti-downgrade guard: rejects any candidate older than or equal to current version/build.
+    static func isUpgrade(version candidate: String, buildCode: Int? = nil, currentVersion: String, currentBuild: Int?) -> Bool {
+        let cand = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cand.isEmpty else { return false }
+        if let bc = buildCode, let curB = currentBuild, curB > 0 {
+            if bc <= curB { return false }
+            if !currentVersion.isEmpty && isNewerVersion(currentVersion, than: cand) { return false }
+            return true
+        }
+        if currentVersion.isEmpty { return true }
+        return isNewerVersion(cand, than: currentVersion)
+    }
 
     var showsBanner: Bool { version != nil && phase != .idle && !dismissed }
 
@@ -78,9 +116,21 @@ import SwiftUI
 
     // MARK: from Kotlin
 
-    /// One check's answer. A banner left from the last open (a failure, the permission note) starts over as
+    /// One check's answer. Rejects downgrade/equal versions against current build (7-21).
+    /// A banner left from the last open (a failure, the permission note) starts over as
     /// 「有新版本」, or as the permission note while 「安装未知应用」 is still off; a running step keeps its state.
-    func found(version: String, canInstall: Bool) {
+    func found(version: String, canInstall: Bool, buildCode: Int? = nil) {
+        let curV = currentVersionProvider()
+        let curB = currentBuildProvider()
+        guard Self.isUpgrade(version: version, buildCode: buildCode, currentVersion: curV, currentBuild: curB) else {
+            if phase == .available || phase == .needsPermission || phase == .failed {
+                phase = .idle
+                self.version = nil
+                message = nil
+                fraction = nil
+            }
+            return
+        }
         self.version = version
         switch phase {
         case .idle, .available, .needsPermission, .failed:

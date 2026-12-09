@@ -196,6 +196,15 @@ enum StatusCommands {
         }
         a.setSkipShutdown = { on in relaySwitch(edits, StatusSwitchID.skipShutdown, on: on) }
         a.setDebugMode = { on in relaySwitch(edits, StatusSwitchID.debugMode, on: on) }
+        a.clearAlarmHold = {
+            StatusAsk(
+                title: "解除故障留机锁？",
+                message: "解除后机器恢复正常自动关机逻辑。",
+                ok: "解除留机锁",
+                body: .object(["action": .string("alarm_hold"), "off": .bool(true)]),
+                okText: "已派：解除故障留机锁",
+                anchor: "alarm_hold")
+        }
         a.resend = { id in Task { await Pending.shared.resend(id) } }   // pending.js [data-again] → resend(key)
         return a
     }

@@ -17,10 +17,42 @@ final class WebDifferencesTests: XCTestCase {
                              "run_now", "set_config", "set_master", "skip_shutdown", "skip_today", "tacet_shots",
                              "unskip_today", "watch", "weekly_boss"]
 
+    /// Relay legacy single-field shortcuts superseded by structured `set_config` / `set_master` (4-18 explicit exemptions).
+    static let relayExemptActions: Set<String> = ["set_stage", "set_medicine", "set_wait_time"]
+
     func testEveryWebCommandIsSentByTheApp() throws {
         let code = try RepoFiles.swiftSources().flatMap { $0.lines.map(RepoFiles.code) }.joined(separator: "\n")
         let missing = Self.webActions.filter { !code.contains("\"\($0)\"") }
         XCTAssertEqual(missing, [], "commands the web page sends and the App does not")
+    }
+
+    /// 4-18: Directly compares Sources/ArkRemote/ against sibling maa-automation/relay/ark_relay/features/commands.py
+    /// (`REVERSIBLE` | `MUTATING`) so new relay commands (like `alarm_hold`) never silently drift missing from the App.
+    func testEveryRelayCommandIsCoveredByTheApp() throws {
+        let commandsURL = RepoFiles.root.deletingLastPathComponent()
+            .appendingPathComponent("maa-automation/relay/ark_relay/features/commands.py")
+        guard FileManager.default.fileExists(atPath: commandsURL.path) else {
+            throw XCTSkip("sibling maa-automation repo not present at \(commandsURL.path)")
+        }
+        let py = try String(contentsOf: commandsURL, encoding: .utf8)
+        let blockRe = try NSRegularExpression(pattern: #"(?:REVERSIBLE|MUTATING)\s*=\s*\{([^}]+)\}"#, options: [.dotMatchesLineSeparators])
+        let strRe = try NSRegularExpression(pattern: #""([a-z0-9_]+)""#)
+        var relayActions = Set<String>()
+        let fullRange = NSRange(py.startIndex..., in: py)
+        for m in blockRe.matches(in: py, range: fullRange) {
+            guard let r = Range(m.range(at: 1), in: py) else { continue }
+            let body = String(py[r])
+            for sm in strRe.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+                if let sr = Range(sm.range(at: 1), in: body) {
+                    relayActions.insert(String(body[sr]))
+                }
+            }
+        }
+        XCTAssertTrue(relayActions.contains("alarm_hold"), "commands.py parser must pick up alarm_hold")
+        XCTAssertGreaterThanOrEqual(relayActions.count, 15, "parsed relay command table unexpectedly small: \(relayActions)")
+        let code = try RepoFiles.swiftSources().flatMap { $0.lines.map(RepoFiles.code) }.joined(separator: "\n")
+        let missing = relayActions.subtracting(Self.relayExemptActions).filter { !code.contains("\"\($0)\"") }.sorted()
+        XCTAssertEqual(missing, [], "relay commands missing from App (add UI/command entry or document exemption)")
     }
 
     func testTheOpenRowsStayClosed() throws {

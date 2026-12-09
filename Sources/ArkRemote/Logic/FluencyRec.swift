@@ -13,15 +13,14 @@
 //   err    an error recorded by CrashRec between the press and the end of the gesture
 //   slow   the first UI commit after the lift > 200 ms after it (react)                      } approximations, see below;
 //   inp    the press → the first UI commit after the press was handled > 200 ms (et.dur)     } the page's 200 ms lines
-// slow / inp read a "the UI was committed" signal: iOS 18+ = UIUpdateLink, a passive link (requiresContinuousUpdates false:
+// slow / inp read a "the UI was committed" signal: iOS = UIUpdateLink, a passive link (requiresContinuousUpdates false:
 // "the system only calls its actions while producing a UI update in response to some kind of event, such as a gesture or
 // layer change") with an action in its afterCATransactionCommit phase; Android = ViewTreeObserver.OnDrawListener on the
 // activity's window ("invoked when the view tree is about to be drawn", Main.kt). Both cover the whole window, not the
 // control's region, so where the page's slow counts the first change of the page (MutationObserver, from the press on) the
 // app counts the first commit after the lift — the press highlight is a commit too, before the lift — and inp is the press
 // → the next commit, where the page reads the browser's Event Timing entry (the longest of pointerdown / pointerup / click).
-// What they catch is the main thread holding the next commit back. iOS 17 has no such link (none found): there both stay
-// null as before, and the line's `commit` says which signal was there ("link" / "draw" / null).
+// What they catch is the main thread holding the next commit back, and the line's `commit` says which signal was there ("link" / "draw" / null).
 // Not ported: dead needs the kind of control pressed, whether it was already on or disabled, and its region (fluency-rec.js
 // :141, :150); SwiftUI / Compose give a touch no control. near / scene / was_on / disabled stay as before.
 // Frames: iOS = CADisplayLink (the display's frames, the base of UITouch.timestamp); Android = a main-actor tick every
@@ -93,7 +92,7 @@ final class TouchProbe: UIGestureRecognizer, UIGestureRecognizerDelegate {
             guard let ws = scene as? UIWindowScene else { continue }
             for w in ws.windows where !(w.gestureRecognizers ?? []).contains(where: { $0 is TouchProbe }) {
                 w.addGestureRecognizer(TouchProbe(target: nil, action: nil))
-                if #available(iOS 18.0, *) { addCommitLink(w) }
+                addCommitLink(w)
             }
             if let w = ws.windows.first(where: \.isKeyWindow) ?? ws.windows.first {
                 RecKit.setScreen(width: Double(w.bounds.width), height: Double(w.bounds.height), scale: Double(ws.screen.scale),
@@ -109,7 +108,7 @@ final class TouchProbe: UIGestureRecognizer, UIGestureRecognizerDelegate {
         let link: AnyObject
     }
     private static var links: [WeakWindowLink] = []
-    @available(iOS 18.0, *) private static func addCommitLink(_ w: UIWindow) {
+    private static func addCommitLink(_ w: UIWindow) {
         links.removeAll { $0.window == nil }
         guard !links.contains(where: { $0.window === w }) else { return }
         let l = UIUpdateLink(view: w)
@@ -206,7 +205,7 @@ final class FluencyRec: @unchecked Sendable {
     #if os(Android)
     static let clock = "tick"
     /// The UI-commit signal slow / inp read (header): "draw" = Main.kt's OnDrawListener → ArkRemoteAppDelegate.onDraw;
-    /// "link" = TouchProbe's UIUpdateLink (iOS 18+); nil = none (iOS 17), and the two rules are not judged.
+    /// "link" = TouchProbe's UIUpdateLink on iOS.
     nonisolated(unsafe) static var commitSrc: String? = "draw"
     #else
     static let clock = "vsync"

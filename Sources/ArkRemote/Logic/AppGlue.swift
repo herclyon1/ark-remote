@@ -65,9 +65,22 @@ import SwiftUI
         StaminaStore.shared.onAuth401 = {
             let before = StaminaStore.shared.tokens?["sk"]?["cred"]?.jsString ?? ""
             _ = await Relay.shared.readCosState()
+            _ = StaminaStore.shared.fromSnapshot(Relay.shared.snap)
             guard let sk = StaminaStore.shared.tokens?["sk"], sk.truthy else { return nil }
             let after = sk["cred"]?.jsString ?? ""
             return (!after.isEmpty && after != before) ? sk : nil
+        }
+
+        // 库街区 HTTP 401 / code 220 自愈：立刻回拉 COS 最新 state.json 换取更新后的 kuro 凭证并重试一次
+        StaminaStore.shared.onKuroAuth401 = {
+            let beforeTok = StaminaStore.shared.tokens?["kuro"]?["token"]?.jsString ?? ""
+            let beforeDid = StaminaStore.shared.tokens?["kuro"]?["did"]?.jsString ?? ""
+            _ = await Relay.shared.readCosState()
+            _ = StaminaStore.shared.fromSnapshot(Relay.shared.snap)
+            guard let kuro = StaminaStore.shared.tokens?["kuro"], kuro.truthy else { return nil }
+            let afterTok = kuro["token"]?.jsString ?? ""
+            let afterDid = kuro["did"]?.jsString ?? ""
+            return (!afterTok.isEmpty && (afterTok != beforeTok || afterDid != beforeDid)) ? kuro : nil
         }
 
         // view.js render() on a newer state

@@ -17,7 +17,7 @@ final class ArknightsFightTests: XCTestCase {
 
     func testSwitchSaysWhatItStops() throws {
         let code = try RepoFiles.lines("Sources/ArkRemote/Pages/Arknights/ArknightsPage.swift").map(RepoFiles.code)
-        XCTAssertTrue(code.contains { $0.contains(#"label("Task.IfFight", "刷关卡")"#) }, "the 作战 switch is not 「刷关卡」")
+        XCTAssertTrue(code.contains { $0.contains(#"label("Task.IfFight", "刷体力")"#) }, "the 作战 switch is not 「刷体力」")
         // the switches' card footer says when 活动关序号 is used no more: the row is hidden otherwise
         XCTAssertFalse(ArknightsPage.footerText(["Task.ActivityStageIndex"]).contains("开着时才用"))
         let stage = ArknightsPage.footerText(["Info.Stage", "Info.MedicineNumb"])

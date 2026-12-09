@@ -67,4 +67,13 @@ class AppUpdaterTest {
         assertFalse(AppUpdater.isNewer("1.2.3-beta", "1.2.3"))
         assertFalse(AppUpdater.isNewer("0.9.9", "0.10.0"))
     }
+
+    @Test
+    fun antiDowngradeGuard() {
+        assertTrue(AppUpdater.isUpgrade(73L, "0.5.18", 72L, "0.5.17"))
+        assertTrue(AppUpdater.isUpgrade(73L, "0.5.17", 72L, "0.5.17"))
+        assertFalse(AppUpdater.isUpgrade(72L, "0.5.18", 72L, "0.5.17"))
+        assertFalse(AppUpdater.isUpgrade(71L, "0.5.18", 72L, "0.5.17"))
+        assertFalse(AppUpdater.isUpgrade(73L, "0.5.16", 72L, "0.5.17"))
+    }
 }

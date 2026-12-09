@@ -341,7 +341,53 @@ import XCTest
         XCTAssertTrue(text.contains(".pickerStyle(.segmented)"), "the section holds the 早班 / 晚班 control")
         guard let foot = text.range(of: "footer:") else { return XCTFail("the control's section has no footer") }
         let after = String(text[foot.upperBound...])
-        XCTAssertTrue(after.contains("现在跑一趟") && after.contains("设置"),
-                      "the footer says the game tabs' settings and 现在跑一趟 follow the choice")
+        XCTAssertTrue(after.contains("现在跑一趟") && after.contains("安排"),
+                      "the footer says the game tabs' schedule and 现在跑一趟 follow the choice")
+    }
+
+    /// 4-20 & 4-18: while offline, ALL queued mailbox commands newer than snapAt appear in queuedCommands (not just 3),
+    /// missing queue is NEVER silently fabricated as 「早班」, and alarm_hold is parsed & clearable.
+    func testOfflineQueuedCommandsShowAllTypesAndNeverGuessMorningShift() throws {
+        let guardState = SharedStateGuard()
+        defer { guardState.restore() }
+        let snap = try Self.snap()
+        let snapAt = snap["at"]?.strictNumber.flatMap(safeInt) ?? (nowSec() - 60)
+        Relay.shared.snap = snap
+        Relay.shared.queuedCmds = [
+            // Missing `queue` must NOT silently toggle 早班 off!
+            QueuedCmd(ts: snapAt + 10, body: .object(["action": .string("skip_today")])),
+            QueuedCmd(ts: snapAt + 20, body: .object(["action": .string("set_config"), "owner": .string("MAA"), "path": .string("Info.Stage"), "value": .string("DS-2")])),
+            QueuedCmd(ts: snapAt + 30, body: .object(["action": .string("set_master"), "owner": .string("OK-WW"), "changes": .object(["a": .int(1), "b": .int(2)])])),
+            QueuedCmd(ts: snapAt + 40, body: .object(["action": .string("run_now"), "queue": .string("晚班"), "shutdown_after": .bool(true)])),
+            QueuedCmd(ts: snapAt + 50, body: .object(["action": .string("weekly_boss"), "index": .int(4)])),
+            QueuedCmd(ts: snapAt + 60, body: .object(["action": .string("monthcard"), "game": .string("明日方舟")])),
+            QueuedCmd(ts: snapAt + 70, body: .object(["action": .string("alarm_hold"), "on": .bool(true), "reason": .string("模拟器异常")])),
+            // Live-only commands (estop/refresh) are dropped by relay on boot and must not clutter queuedCommands.
+            QueuedCmd(ts: snapAt + 80, body: .object(["action": .string("refresh")])),
+        ]
+        let d = StatusData.from(relay: Relay.shared, live: Live.shared, stamina: StaminaStore.shared, pending: Pending.shared,
+                                currentQueue: "早班", estopAt: 0, now: Self.machineAt("08:10"))
+        // 早班 must remain runsToday=true because skip_today omitted `queue`.
+        XCTAssertEqual(d.plan.first(where: { $0.queueName == "早班" })?.runsToday, true)
+        XCTAssertEqual(d.queuedCommands.count, 7)
+        let summaries = d.queuedCommands.map(\.summary).joined(separator: "\n")
+        XCTAssertTrue(summaries.contains("跳过今日班次（未指定班次）"), summaries)
+        XCTAssertTrue(summaries.contains("修改「明日方舟」Info.Stage → DS-2"), summaries)
+        XCTAssertTrue(summaries.contains("修改「鸣潮」配置（2 项）"), summaries)
+        XCTAssertTrue(summaries.contains("补跑「晚班」（跑完自动关机）"), summaries)
+        XCTAssertTrue(summaries.contains("修改鸣潮周本 → 第 4 个"), summaries)
+        XCTAssertTrue(summaries.contains("更新「明日方舟」月卡记录"), summaries)
+        XCTAssertTrue(summaries.contains("开启故障留机锁（模拟器异常）"), summaries)
+        XCTAssertEqual(d.alarmHoldReason, "模拟器异常（等待生效）")
+
+        var ask: StatusAsk? = nil
+        var queue = "早班"
+        var edits: [String: EWEdit] = [:]
+        let acts = StatusCommands.actions(d, ask: Binding(get: { ask }, set: { ask = $0 }),
+                                          storedQueue: Binding(get: { queue }, set: { queue = $0 }),
+                                          edits: Binding(get: { edits }, set: { edits = $0 }))
+        let clear = try XCTUnwrap(acts.clearAlarmHold())
+        XCTAssertEqual(clear.body["action"]?.string, "alarm_hold")
+        XCTAssertEqual(clear.body["off"]?.bool, true)
     }
 }

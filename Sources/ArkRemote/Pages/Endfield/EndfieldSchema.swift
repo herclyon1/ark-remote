@@ -52,7 +52,7 @@ enum EndfieldSchema {
                     hint: "按次数刷取刷下面选的那一类，目标库存刷到「培养道具目标」的数为止。"),
         // our own name: MaaEnd's 「协议空间」 repeated the card's header and its switch row (app-1013 review 终末地 4)
         EWFieldSpec(path: "ProtocolSpace/ProtocolSpaceTab", type: .select, name: "刷哪一类",
-                    hint: "选了哪一类，协议空间设置里就只出现那一类的选项。"),
+                    hint: "选了哪一类，协议空间详情里就只出现那一类的选项。"),
         EWFieldSpec(path: "ProtocolSpace/OperatorProgression", type: .select,
                     hint: "刷折金票选「钱币收集（折金票）」。"),
         EWFieldSpec(path: "ProtocolSpace/WeaponProgression", type: .select,
@@ -82,7 +82,7 @@ enum EndfieldSchema {
     // reader nothing (it also reaches the review lines, EWLive ewLabel)
     static let otherTasks = EWGroupSpec(title: "终末地 · 自动采集", fields: [
         EWFieldSpec(path: "AutoCollect/@enabled", type: .bool,
-                    hint: "按自动采集设置里的线路和周期自动采集材料。"),
+                    hint: "按自动采集详情里的线路和周期自动采集材料。"),
         EWFieldSpec(path: "AutoCollect/AutoCollectSchedule", type: .pills, name: "哪几天跑",
                     hint: "自动采集只在勾选的星期执行，没勾的日子立即结束。"),
         EWFieldSpec(path: "AutoCollect/AutoCollectMode", type: .select,

@@ -70,7 +70,7 @@ struct ArknightsPage: View {
     private static let hints: [String: String] = [
         "Info.Stage": "关卡填游戏里的关卡号，如 1-7、CE-6、AT-4。",
         "Info.MedicineNumb": "理智药填一趟最多用几瓶，填 0 不用，填 999 不限。",
-        "Task.IfFight": "刷关卡关掉后只做基建、公招等日常。",
+        "Task.IfFight": "刷体力关掉后只做基建、公招等日常。",
         "Task.IfActivityFirst": "有活动先刷活动关，活动结束后回到上面的关卡。",
         // the row shows only while 活动关优先 is on (stageRows), so the hint no longer says when it is used
         "Task.ActivityStageIndex": "活动关按活动关卡列表从上往下数第几关来选。",
@@ -102,7 +102,7 @@ struct ArknightsPage: View {
 
     /// The 作战 rows split in two cards, each with its own short footer under it (one five-line footer under five rows
     /// made the reader match each sentence to its row; HIG Lists: "Keep item text succinct"): what to farm (关卡, 理智药),
-    /// then the switches (刷关卡, 活动关优先, and 活动关序号 only while 活动关优先 is on).
+    /// then the switches (刷体力, 活动关优先, and 活动关序号 only while 活动关优先 is on).
     private var stageRows: [String] {
         var out: [String] = []
         if data.stage != nil { out.append("Info.Stage") }
@@ -161,10 +161,8 @@ struct ArknightsPage: View {
         Section {
             if data.ifFight != nil {
                 tagged("Task.IfFight") {
-                    // 「刷关卡」: what turning it off stops (stage farming; 基建 and 公招 still run), not the name of the
-                    // group it sits in (HIG Toggles: "the content in the row provides the context for the state the
-                    // switch controls"; Calendar's 「All-day」 names the state it sets)
-                    ArknightsToggleRow(label: label("Task.IfFight", "刷关卡"),
+                    // 「刷体力」: unified across all 3 games (turning it off skips stamina stages while 基建/公招 still run).
+                    ArknightsToggleRow(label: label("Task.IfFight", "刷体力"),
                                        isOn: binding(\.ifFight, default: false))
                 }
             }

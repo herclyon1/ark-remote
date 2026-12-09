@@ -1,11 +1,5 @@
-// The 鸣潮 (OK-WW) tab. Same cards and rows as the web page's 鸣潮 tab (view.js:754 TABS /^鸣潮/):
-// the 「鸣潮」 card (schema.js:220-239) with the relay's 无音区结算截图 switch at its end (RELAY_SWITCHES, view.js:514),
-// then the weekly card (view.js:524-535, 「鸣潮 · 周常」 there; 「每天」 / 「每周」 here). 刷 4C 声骸 is not here: its header matches no tab, so the web page puts it on 状态.
-// Data, saving and the tab bar are wired by 验收 once the logic layer lands; this page only draws and reports edits.
-// Apple counterpart by purpose (BOARD/app-page-references.txt P2): Shortcuts › Automation › an automation's editor, which
-// sets what a job that runs by itself on a schedule does (menu values, switches, label + value rows in a grouped list);
-// not Settings, which changes this phone at once. The 无音区 pick sheet follows P4 (Shortcuts › Weekly days, one row per
-// choice with a checkmark). Changes still wait for 保存 → 确认 → 寄出 (EWSaveBar).
+// The 鸣潮 (OK-WW) tab: 「每天」 (daily stamina/farming + relay 无音区结算图 switch), 「残象聚落」, and 「每周」 (weekly tasks).
+// 刷 4C 声骸 lives on the 状态 tab. Changes wait for 保存 → 确认 → 寄出 (EWSaveBar).
 
 import SwiftUI
 
@@ -36,12 +30,12 @@ enum WuwaSchema {
     /// Each hint says what the row does, shortened in place (design rule 8; BOARD/App-待他定项-从记录定-1014.md W4): no
     /// 「只在上面选…时才有用」, since those rows are hidden for the other choices (`hidden(_:)`). The hints are only read in
     /// the card's footer, with no 「行名：」 in front (A2/W4), so each names its subject; a row whose name already says
-    /// everything has none (体力刷什么, 刷哪种材料: it is shown only once 模拟领域 is picked).
+    /// everything has none (刷体力打什么, 刷哪种材料: it is shown only once 模拟领域 is picked).
     static let nestPath = "NightmareNestTask.json/Only Farm These Nests"
 
     static let group = EWGroupSpec(title: "鸣潮", fields: [
-        // `name`, not `label`: the machine's own label (「刷什么」) wins over `label` and did not say it spends 体力
-        EWFieldSpec(path: "DailyTask.json/Which to Farm", type: .text, name: "体力刷什么",
+        // `name`, not `label`: the machine's own label (「刷什么」) wins over `label` and did not unify 「刷体力」 wording
+        EWFieldSpec(path: "DailyTask.json/Which to Farm", type: .text, name: "刷体力打什么",
                     hint: nil),
         EWFieldSpec(path: "DailyTask.json/Material Selection", type: .text, label: "刷哪种材料",
                     hint: nil),
@@ -56,7 +50,7 @@ enum WuwaSchema {
                     numericChoice: true),
         // the first two settlements (his 10-12 11:17 「我要的就是要刷前两个残像聚落，第2个就是落渊南丘」; the relay's
         // mastercfg_okww.py ONLY_NESTS 梦枢天罗、落渊南丘); the old 「只刷落渊南丘」 was out of date
-        // a fixed task of its own (NightmareNestTask), not an option of 体力刷什么: drawn in its own card (WuwaPage nestCard)
+        // a fixed task of its own (NightmareNestTask), not an option of 刷体力打什么: drawn in its own card (WuwaPage nestCard)
         EWFieldSpec(path: nestPath, type: .text, label: "残象聚落点位",
                     hint: "只刷列表里的前两个，定好的，要换在电脑上改。", readOnly: true),
     ])
@@ -143,7 +137,7 @@ struct WuwaPage: View {
         .onChange(of: data.weeklyBossIndex) { _, v in bossIndex = v }
     }
 
-    /// OK-WW declares which sub-items belong to which 「体力刷什么」 choice (sub_configs); the others are hidden (view.js:436-443).
+    /// OK-WW declares which sub-items belong to which 「刷体力打什么」 choice (sub_configs); the others are hidden (view.js:436-443).
     private func hidden(_ m: EWMaster) -> Set<String> {
         let picked = values["DailyTask.json/Which to Farm"]?.key
         var out = Set<String>()
@@ -177,15 +171,14 @@ struct WuwaPage: View {
                 warningLabel("这一段的配置文件读不到（机器上那份母本不在或坏了），这次没法改")
             }
         } header: {
-            // the page is 鸣潮 already: the header names the group (review 鸣潮 3; Shortcuts' 「Personal」, P6)
+            // the page is 鸣潮 already: the header names the schedule cadence
             Text("每天")
         } footer: {
             if !foot.isEmpty { Text(verbatim: foot) }
         }
     }
 
-    /// 残象聚落点位 in a card of its own: a fixed task (NightmareNestTask) that sat between the 体力 rows as if it were an
-    /// option of 体力刷什么 (HIG Layout: "Group related items to clearly express related information or functions").
+    /// 残象聚落点位 in a card of its own: a fixed task (NightmareNestTask) separate from 刷体力打什么.
     @ViewBuilder private var nestCard: some View {
         let m = ewEffectiveMaster(data.master, lastGood: data.lastGoodMaster).0
         let rows = m.map { ewRows(WuwaSchema.group, $0, values: values, hidden: hidden($0)) }?
@@ -235,9 +228,8 @@ struct WuwaPage: View {
             + "周本的序号在游戏里按 F2 打开周本列表从上往下数，第一个是 1。新 Boss 上线顺序会变，换本时记得来改。"
     }
 
-    /// Weekly items: done this week stops them, Monday 04:00 brings them back (view.js:510-535).
-    /// Read-only lines are the system label + value row (LabeledContent: the name leading, the value trailing in the
-    /// secondary colour), as Shortcuts' automation editor shows 「Event  Time of Day」 (reference P2).
+    /// Weekly items: done this week stops them, Monday 04:00 brings them back.
+    /// Read-only lines use LabeledContent (name leading, value trailing in secondary colour).
     private var weeklyCard: some View {
         Section {
             LabeledContent("周常乐园") {

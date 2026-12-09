@@ -462,6 +462,15 @@ enum StatusTag: Hashable {
     var posted: Bool { switch self { case .sent, .bad: return true; default: return false } }
 }
 
+/// One mailbox command newer than the last machine snapshot (4-20: shown while offline/queued so edits or orders
+/// sent from Mac or another device never vanish before the machine boots and processes them).
+struct StatusQueuedCommand: Hashable, Identifiable {
+    var id: String
+    var action: String
+    var summary: String
+    var atText: String
+}
+
 /// 「已停止 · 下一趟 HH:MM 照常」 with the machine's receipt as the footnote.
 struct StatusEstopNote: Hashable {
     var title: String
@@ -482,6 +491,8 @@ struct StatusData {
     var busy: [String] = []                   // run.在跑的 (only shown while online)
     var activeRun: StatusActiveRun? = nil     // fast COS hb.json `run` or snapshot `run.当前`
     var manualShutdownQueue: String? = nil    // relay.补跑完关机.queue when armed
+    var alarmHoldReason: String? = nil        // relay.故障留机 / alarm_hold when active
+    var queuedCommands: [StatusQueuedCommand] = [] // all mailbox cmds newer than snapAt waiting for boot/run
     var echoFarm: StatusEchoFarm?             // relay.刷声骸 when 到 is set
     var configUnreadable = false              // config._错误 → 读不到 AUTO-MAS 的配置
     var configIsStale = false                 // falling back to lastGoodConfig
@@ -502,7 +513,7 @@ struct StatusData {
     // 刷 4C 声骸.
     var bosses: [StatusBoss] = []             // schema.js BOSSES
     // 机器 switches (schema.js RELAY_SWITCHES, tab 状态).
-    var skipShutdown = false                  // 下次别关机
+    var skipShutdown = false                  // 下次跑完不关机 (relay key: 下次别关机)
     var debugModeUntil: String? = nil         // 调试模式, value = until HH:MM when on ("" = on, time unknown)
     // The line under a switch while a sent change waits (Pending tag), keyed by StatusSwitchID.
     var switchTags: [String: StatusTag] = [:]
@@ -533,5 +544,6 @@ struct StatusActions {
     var confirm: (StatusAsk) -> Void = { _ in }
     var setSkipShutdown: (Bool) -> Void = { _ in }
     var setDebugMode: (Bool) -> Void = { _ in }
+    var clearAlarmHold: () -> StatusAsk? = { nil }
     var resend: (String) -> Void = { _ in }                       // 「再发一次」 under a row, switch id
 }

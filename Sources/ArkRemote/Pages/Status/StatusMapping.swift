@@ -82,10 +82,98 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
 
 /// Canonicalizes legacy queue aliases to current queue names (relay config.py ALIASES).
 func statusCanonicalQueue(_ raw: String) -> String {
-    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    statusOptionalQueue(raw) ?? "早班"
+}
+
+/// Canonicalizes an optional queue name without fabricating 「早班」 when omitted (4-20).
+func statusOptionalQueue(_ raw: String?) -> String? {
+    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return nil }
     if s == "新队列" { return "早班" }
     if s == "Evening-MAA" { return "晚班" }
-    return s.isEmpty ? "早班" : s
+    return s
+}
+
+/// Plain-Chinese summary for any queued mailbox command newer than the last machine snapshot (4-20).
+func statusQueuedCommandSummary(_ body: JSONValue) -> String {
+    let act = body["action"]?.string ?? ""
+    let qOpt = statusOptionalQueue(body["queue"]?.string)
+    let ownerRaw = body["owner"]?.string ?? body["script"]?.string ?? body["game"]?.string ?? ""
+    let gameName = StatusData.ownerName[ownerRaw] ?? (ownerRaw.isEmpty ? "" : ownerRaw)
+    switch act {
+    case "skip_today":
+        return qOpt.map { "跳过今天「\($0)」" } ?? "跳过今日班次（未指定班次）"
+    case "unskip_today":
+        return qOpt.map { "恢复今天「\($0)」" } ?? "恢复今日班次（未指定班次）"
+    case "skip_shutdown":
+        let off = body["off"]?.bool == true || body["on"]?.bool == false
+        return off ? "恢复跑完自动关机" : "下次跑完不关机"
+    case "debug_mode":
+        let off = body["off"]?.bool == true || body["on"]?.bool == false
+        return off ? "关闭调试模式" : "开启调试模式"
+    case "alarm_hold":
+        let off = body["off"]?.bool == true || body["on"]?.bool == false
+        if off { return "解除故障留机锁" }
+        let reason = body["reason"]?.string ?? ""
+        return reason.isEmpty ? "开启故障留机锁" : "开启故障留机锁（\(reason)）"
+    case "run_now":
+        let shut = body["shutdown_after"]?.bool == true
+        let base = qOpt.map { "补跑「\($0)」" } ?? "补跑一趟"
+        return shut ? "\(base)（跑完自动关机）" : base
+    case "set_stage":
+        let st = body["stage"]?.string ?? body["value"]?.jsString ?? ""
+        let target = qOpt.map { "「\($0)」" } ?? ""
+        return st.isEmpty ? "修改\(target)明日方舟关卡" : "修改\(target)明日方舟关卡 → \(st)"
+    case "set_medicine":
+        let v = body["value"]?.jsString ?? ""
+        return v.isEmpty ? "修改明日方舟理智药" : "修改明日方舟理智药 → \(v)"
+    case "set_wait_time":
+        let v = body["value"]?.jsString ?? ""
+        return v.isEmpty ? "修改等待时间" : "修改等待时间 → \(v)"
+    case "set_config":
+        let field = body["path"]?.string ?? body["key"]?.string ?? ""
+        let val = body["value"].flatMap { $0.isNull ? nil : $0.jsString } ?? ""
+        let who = gameName.isEmpty ? (qOpt ?? "游戏") : gameName
+        if !field.isEmpty && !val.isEmpty { return "修改「\(who)」\(field) → \(val)" }
+        if !field.isEmpty { return "修改「\(who)」\(field)" }
+        return "修改「\(who)」运行配置"
+    case "set_master":
+        let who = gameName.isEmpty ? "游戏" : gameName
+        let count = body["changes"]?.object?.count ?? body["updates"]?.object?.count ?? 0
+        if count > 0 { return "修改「\(who)」配置（\(count) 项）" }
+        if let path = body["path"]?.string, !path.isEmpty { return "修改「\(who)」\(path)" }
+        return "修改「\(who)」配置"
+    case "echo_farm":
+        let name = body["name"]?.string ?? ""
+        let until = body["until"]?.string ?? ""
+        let targetCount = statusJSONCount(body["target_count"]) ?? 0
+        var s = name.isEmpty ? "开始刷声骸" : "开始刷声骸「\(name)」"
+        if targetCount > 0 {
+            let stat = body["target_stat"]?.string ?? ""
+            s += stat.isEmpty ? "（目标 \(targetCount) 个）" : "（\(stat) × \(targetCount)）"
+        } else if !until.isEmpty {
+            s += "（到 \(phoneHHMM(fromMachine: until))）"
+        }
+        return s
+    case "echo_farm_until":
+        let until = body["until"]?.string ?? ""
+        return until.isEmpty ? "修改刷声骸收工时刻" : "修改刷声骸收工时刻 → \(phoneHHMM(fromMachine: until))"
+    case "echo_farm_stop":
+        return "提前结束刷声骸"
+    case "weekly_boss":
+        if let idx = statusJSONCount(body["index"] ?? body["boss"] ?? body["value"]) {
+            return "修改鸣潮周本 → 第 \(idx) 个"
+        }
+        return "修改鸣潮周本"
+    case "tacet_shots":
+        let on = body["on"]?.bool != false && body["off"]?.bool != true
+        return on ? "开启日报附无音区结算图" : "关闭日报附无音区结算图"
+    case "monthcard":
+        let g = body["game"]?.string ?? ""
+        return g.isEmpty ? "更新月卡记录" : "更新「\(g)」月卡记录"
+    default:
+        return act.isEmpty ? "待执行指令" : "待执行指令（\(act)）"
+    }
 }
 
 /// The switch ids, as in view.js / schema.js.
@@ -214,30 +302,65 @@ extension StatusData {
         // view.js:232-233: 「今天跳过队列」 is a list (中继 09-30); older snapshots carry one name in 「今天跳过」
         let skipList = relayObj?["今天跳过队列"]?.array
         let skipped = skipList.map { $0.map { $0.jsString } } ?? ((relayObj?["今天跳过"]?.jsString).map { $0.isEmpty ? [] : [$0] } ?? [])
-        // 合并信箱里在最近一次快照之后、尚未被开机消费的外部指令（如 Mac 端 order-now.sh 下的 skip_today/unskip_today/skip_shutdown），
-        // 避免关机期间 Mac 已经下发跳过但 App 仍按关机前旧快照显示「今天跑」
+        // 合并信箱里在最近一次快照之后、尚未被开机消费的全部指令（4-20：不再只认 3 种、不把缺班次一律猜成早班）
         let todayBeijing = statusBeijingToday()
         var extSkip: [String: (runsToday: Bool, ts: Int)] = [:]
         var extSkipShutdown: (on: Bool, ts: Int)? = nil
         var extDebugMode: (on: Bool, ts: Int)? = nil
+        var extAlarmHold: (on: Bool, reason: String, ts: Int)? = nil
+        let liveOnlyActions: Set<String> = ["refresh", "watch", "estop"]
+        var queuedList: [StatusQueuedCommand] = []
+        var qSeen: [String: Int] = [:]
         for qc in relay.queuedCmds where qc.ts > snapAt {
             let act = qc.body["action"]?.string ?? ""
             if act == "skip_today" {
                 let day = qc.body["day"]?.string ?? ""
-                if day.isEmpty || day == todayBeijing {
-                    let qn = statusCanonicalQueue(qc.body["queue"]?.string ?? "早班")
+                if (day.isEmpty || day == todayBeijing), let qn = statusOptionalQueue(qc.body["queue"]?.string) {
                     extSkip[qn] = (false, qc.ts)
                 }
             } else if act == "unskip_today" {
-                let qn = statusCanonicalQueue(qc.body["queue"]?.string ?? "早班")
-                extSkip[qn] = (true, qc.ts)
+                if let qn = statusOptionalQueue(qc.body["queue"]?.string) {
+                    extSkip[qn] = (true, qc.ts)
+                }
             } else if act == "skip_shutdown" {
                 let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
                 extSkipShutdown = (!off, qc.ts)
             } else if act == "debug_mode" {
                 let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
                 extDebugMode = (!off, qc.ts)
+            } else if act == "alarm_hold" {
+                let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
+                extAlarmHold = (!off, qc.body["reason"]?.string ?? "", qc.ts)
             }
+            if !act.isEmpty && !liveOnlyActions.contains(act) {
+                let summary = statusQueuedCommandSummary(qc.body)
+                let baseKey = "\(qc.ts)|\(act)|\(summary)"
+                let dup = qSeen[baseKey] ?? 0
+                qSeen[baseKey] = dup + 1
+                queuedList.append(StatusQueuedCommand(id: dup == 0 ? baseKey : "\(baseKey)#\(dup)",
+                                                      action: act, summary: summary,
+                                                      atText: Pending.hhmm(qc.ts)))
+            }
+        }
+        d.queuedCommands = queuedList.reversed()
+        // 4-18: read 故障留机 (alarm_hold) from snapshot or queued command
+        if let rawHold = relayObj?["故障留机"] ?? relayObj?["alarm_hold"], rawHold.truthy {
+            if let s = rawHold.string, !s.isEmpty {
+                d.alarmHoldReason = s
+            } else if let obj = rawHold.object {
+                let isOn = obj["on"]?.bool ?? obj["active"]?.bool ?? true
+                if isOn {
+                    let reason = obj["reason"]?.string ?? obj["原因"]?.string ?? ""
+                    let until = obj["until"]?.string ?? obj["到"]?.string ?? ""
+                    let parts = [reason, until.isEmpty ? "" : "至 \(localClock(fromMachineFull: until))"].filter { !$0.isEmpty }
+                    d.alarmHoldReason = parts.isEmpty ? "机器已开启故障留机锁，暂时不会自动关机" : parts.joined(separator: " · ")
+                }
+            } else {
+                d.alarmHoldReason = "机器已开启故障留机锁，暂时不会自动关机"
+            }
+        }
+        if let ah = extAlarmHold {
+            d.alarmHoldReason = ah.on ? (ah.reason.isEmpty ? "已下发故障留机锁（等待生效）" : "\(ah.reason)（等待生效）") : nil
         }
         let extWaitWord = live.alive ? "即将生效" : "开机生效"
         var blocks: [StatusPlanBlock] = []
@@ -362,7 +485,7 @@ extension StatusData {
             let today = !passed && (b.queueName == nil || b.runsToday)
             if let at = machineMoment(b.time, days: today ? 0 : 1, now: now) { blocks[i].nextRun = phoneDayClock(at, now: now) }
         }
-        // one list ordered by time, as Clock's alarms and Shortcuts' automations (rows without a time last)
+        // one list ordered by time (rows without a time last)
         blocks = blocks.enumerated().sorted { x, y in
             let a = x.element.time.isEmpty ? "99:99" : x.element.time, b = y.element.time.isEmpty ? "99:99" : y.element.time
             return a != b ? a < b : x.offset < y.offset
@@ -495,7 +618,7 @@ extension StatusData {
         }
 
         // 机器 switches (relayRow): value = relay[key]; shown value = the sent one while it waits
-        let skipLive = relayObj?["下次别关机"]?.truthy ?? false
+        let skipLive = (relayObj?["下次跑完不关机"] ?? relayObj?["下次别关机"])?.truthy ?? false
         if record { pending.liveVals[StatusSwitchID.skipShutdown] = .bool(skipLive) }
         if let localShown = pending.shownValue(for: StatusSwitchID.skipShutdown)?.truthy {
             d.skipShutdown = localShown
@@ -635,6 +758,20 @@ func statusTidyHint(_ raw: String) -> String {
 /// Unifies 3-game stamina verbs in 班次 summary lines to 「刷体力」 while keeping the full farming type & location intact.
 func statusPlainPlanHint(_ raw: String) -> String {
     var s = statusTidyHint(raw)
+    if s == "理智任务全部关闭" { return "刷体力已关闭" }
+    if s == "理智任务明天不跑" { return "明天不刷体力" }
+    if s.hasPrefix("理智任务") {
+        let rest = String(s.dropFirst("理智任务".count)).trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+    }
+    if s.hasPrefix("清波片") {
+        let rest = String(s.dropFirst("清波片".count)).trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+    }
+    if s.hasPrefix("刷理智") {
+        let rest = String(s.dropFirst("刷理智".count)).trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? "刷体力" : "刷体力 · \(rest)"
+    }
     if s.hasPrefix("理智用于基质刷取（") && s.hasSuffix("）") {
         let loc = String(s.dropFirst("理智用于基质刷取（".count).dropLast())
         if !loc.isEmpty { return "刷体力 · 基质（\(loc)）" }

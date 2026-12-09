@@ -184,6 +184,9 @@ func stampFrom(_ epoch: Double?) -> String {
     }
     /// Called once on 森空岛 HTTP 401 to pull a fresher session from COS state.json (wired in AppGlue); returns the new sk or nil.
     @ObservationIgnored var onAuth401: (@MainActor () async -> JSONValue?)? = nil
+    /// Called once on 库街区 HTTP 401 / code 220 to pull a fresher session from COS state.json (wired in AppGlue); returns the new kuro or nil.
+    @ObservationIgnored var onKuroAuth401: (@MainActor () async -> JSONValue?)? = nil
+    static let kuroAuthExpiredText = "库街区登录过期，游戏机换新登录后自动恢复，或到「手机 › 游戏账号」重新粘贴"
     /// Coalesces concurrent /web/v1/auth/refresh calls (StaminaStore + InventoryStore) so one never invalidates the other's signing token.
     @ObservationIgnored private var inflightRefresh: (cred: String, task: Task<SkTokenSkew, Error>)? = nil
     @ObservationIgnored private var lastRefresh: (cred: String, ts: SkTokenSkew, at: Double)? = nil
@@ -289,26 +292,53 @@ func stampFrom(_ epoch: Double?) -> String {
         return j
     }
 
-    /// stamina.js fromSnapshot(snap): the 森空岛 session the machine handed over; written only when it differs.
+    /// stamina.js fromSnapshot(snap): adopts 森空岛 (`密钥.sk`) and 库街区 (`密钥.kuro`) sessions handed over by the machine; written only when newer/different.
     @discardableResult
     func fromSnapshot(_ snap: JSONValue?) -> Bool {
-        guard let sk = snap?["密钥"]?["sk"], sk.object != nil else { return false }
-        if let e = sk["错误"], e.truthy { return false }
-        guard let cred = sk["cred"], cred.truthy else { return false }
-        let cur = tokens ?? loadTokens()
-        // The same cred is no change only while the role it reads is the same too: a uid, efRole or efServer the machine
-        // now hands over that differs from the kept one (another 终末地 role, a role read for the first time) is saved
-        // (app-opt-round7-1108 R7-03, D-06; until then only a first efRole was).
-        if let old = cur?["sk"]?["cred"], old == cred,
-           !["uid", "efRole", "efServer"].contains(where: { k in
-               guard let v = sk[k], v.truthy else { return false }
-               return cur?["sk"]?[k] != v
-           }) {
-            return false
+        guard let secrets = snap?["密钥"] else { return false }
+        var cur = tokens ?? loadTokens()
+        var updated = false
+
+        if let sk = secrets["sk"], sk.object != nil, !(sk["错误"]?.truthy ?? false),
+           let cred = sk["cred"], cred.truthy {
+            // The same cred is no change only while the role it reads is the same too: a uid, efRole or efServer the machine
+            // now hands over that differs from the kept one (another 终末地 role, a role read for the first time) is saved
+            // (app-opt-round7-1108 R7-03, D-06; until then only a first efRole was).
+            let sameSk = cur?["sk"]?["cred"] == cred && !["uid", "efRole", "efServer"].contains(where: { k in
+                guard let v = sk[k], v.truthy else { return false }
+                return cur?["sk"]?[k] != v
+            })
+            if !sameSk {
+                cur = merged(cur, "sk", sk)
+                invalidateSkRefreshCache()
+                updated = true
+            }
         }
-        saveTokens(merged(cur, "sk", sk))
-        invalidateSkRefreshCache()
-        return true
+
+        if let kuro = secrets["kuro"], kuro.object != nil, !(kuro["错误"]?.truthy ?? false),
+           let token = kuro["token"], token.truthy {
+            let oldKuro = cur?["kuro"]
+            let sameTok = oldKuro?["token"] == token
+            let sameDid = !(kuro["did"]?.truthy ?? false) || oldKuro?["did"] == kuro["did"]
+            let sameMeta = !["roleId", "serverId"].contains(where: { k in
+                guard let v = kuro[k], v.truthy else { return false }
+                return oldKuro?[k] != v
+            })
+            if !(sameTok && sameDid && sameMeta) {
+                var nextKuro = kuro.object ?? [:]
+                // Preserve existing did when snapshot omits it so widget headers stay valid.
+                if !(nextKuro["did"]?.truthy ?? false), let oldDid = oldKuro?["did"], oldDid.truthy {
+                    nextKuro["did"] = oldDid
+                }
+                cur = merged(cur, "kuro", .object(nextKuro))
+                updated = true
+            }
+        }
+
+        if updated, let cur {
+            saveTokens(cur)
+        }
+        return updated
     }
 
     func invalidateSkRefreshCache() {
@@ -319,6 +349,11 @@ func stampFrom(_ epoch: Double?) -> String {
     func skFreshAfter401(_ oldSk: JSONValue) async -> JSONValue? {
         invalidateSkRefreshCache()
         guard let fresh = await onAuth401?(), fresh.truthy else { return nil }
+        return fresh
+    }
+
+    func kuroFreshAfter401(_ oldKuro: JSONValue) async -> JSONValue? {
+        guard let fresh = await onKuroAuth401?(), fresh.truthy else { return nil }
         return fresh
     }
 
@@ -517,20 +552,23 @@ func stampFrom(_ epoch: Double?) -> String {
         for (k, v) in headers { h[k] = v }
         let (body, status) = try await fetch(Self.kuroBase + path, "POST", h, Data(formEncode(data).utf8), false)
         guard (200..<300).contains(status) else {
-            throw KuroHTTPError(httpStatus: status, apiCode: nil, detail: "库街区 HTTP \(status)")
+            let detail = status == 401 ? Self.kuroAuthExpiredText : "库街区 HTTP \(status)"
+            throw KuroHTTPError(httpStatus: status, apiCode: nil, detail: detail)
         }
         let j = try JSONValue.parse(body)
         if !(j["success"]?.truthy ?? false) || j["code"] != .int(200) {
             let apiCode = j["code"].flatMap { safeInt($0.strictNumber) }
             let msg = [j["msg"], j["message"]].compactMap { $0 }.first(where: { $0.truthy })?.jsString
-            throw KuroHTTPError(httpStatus: status, apiCode: apiCode, detail: msg ?? ("code " + (j["code"]?.jsString ?? "undefined")))
+            let isExpired = status == 401 || apiCode == 220
+            let detail = isExpired ? Self.kuroAuthExpiredText : (msg ?? ("code " + (j["code"]?.jsString ?? "undefined")))
+            throw KuroHTTPError(httpStatus: status, apiCode: apiCode, detail: detail)
         }
         var d = j["data"] ?? .null
         if case .string(let s) = d, let parsed = try? JSONValue.parse(s) { d = parsed }
         return d
     }
 
-    func kuro(_ k: JSONValue) async -> WuwaStamina {
+    func kuro(_ k: JSONValue, allowRetry: Bool = true) async -> WuwaStamina {
         do {
             var roleId = jsStr(k["roleId"]), serverId = jsStr(k["serverId"])
             if roleId.isEmpty {
@@ -591,6 +629,10 @@ func stampFrom(_ epoch: Double?) -> String {
             if full > now && live < total { o.fullAt = stampFrom(full) }
             return o
         } catch {
+            if allowRetry, let ke = error as? KuroHTTPError, ke.isAuthExpired,
+               let fresh = await kuroFreshAfter401(k) {
+                return await kuro(fresh, allowRetry: false)
+            }
             return WuwaStamina(error: Live.why(error))
         }
     }
