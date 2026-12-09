@@ -34,4 +34,11 @@ if [[ "${1:-}" == "--preflight" ]]; then
   exit 0
 fi
 
-exec "$CANONICAL" "$@"
+cleanup_gradle_daemons() {
+  if command -v gradle >/dev/null 2>&1; then
+    gradle --stop >/dev/null 2>&1 || true
+  fi
+  pkill -f "KotlinCompileDaemon.*kotlin-compiler-in-arkremote" 2>/dev/null || true
+}
+trap cleanup_gradle_daemons EXIT
+"$CANONICAL" "$@"

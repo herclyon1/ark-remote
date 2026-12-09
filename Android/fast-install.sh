@@ -43,10 +43,18 @@ TX=/data/data/com.termux/files
 T=$TX/home/fastinst
 t0=$(date +%s)
 
+cleanup_build() {
+    [ -n "${srv:-}" ] && kill "$srv" 2>/dev/null || true
+    if [ -z "${NOBUILD:-}" ]; then
+        gradle --stop >/dev/null 2>&1 || true
+        pkill -f "KotlinCompileDaemon.*kotlin-compiler-in-arkremote" 2>/dev/null || true
+    fi
+}
+trap cleanup_build EXIT
 if [ -z "${NOBUILD:-}" ]; then
     # the build's own exit status decides: a failure whose lines are not 「e: 」/「error:」 used to fall through and
-    # install the APK of the build before
-    if ! log=$(skip gradle -p . -I fast-swift.init.gradle.kts :app:assembleFast -q 2>&1); then
+    # install the APK of the build before. --no-daemon ensures no JVM daemon lingers after build.
+    if ! log=$(skip gradle --no-daemon -p . -I fast-swift.init.gradle.kts :app:assembleFast -q 2>&1); then
         printf '%s\n' "$log" | grep -E "^e: |error:" || printf '%s\n' "$log" | tail -20
         echo "编译没过，没装" >&2
         exit 1
@@ -115,7 +123,6 @@ sent=$([ $what = patch ] && echo "补丁 $((bytes / 1024)) KB" || echo "整包 $
 # the Redmi downloads it from the Mac in 16 ranges at once: one connection over Tailscale gets ~90 KB/s, 16 ~640 KB/s
 "$PY" fast-serve.py "$KEEP" "$MAC" "$PORT" >/dev/null 2>&1 &
 srv=$!
-trap 'kill $srv 2>/dev/null' EXIT
 "$ADB" -s "$DEV" push fast-fetch.sh /data/local/tmp/ark-fetch.sh >/dev/null
 parts=$([ "$bytes" -gt 262144 ] && echo 16 || echo 1)
 sleep 0.3
