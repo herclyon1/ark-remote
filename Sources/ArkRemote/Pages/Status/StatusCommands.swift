@@ -50,6 +50,7 @@ enum StatusCommands {
             let receipt = try await relay.send(a.body)
             if let k = a.pendingKey, var e = a.pendingEdit {
                 e.sentAt = sentAt
+                e.cmdId = receipt.cmdId
                 Pending.shared.add(k, e)
             }
             Feedback.status(receipt.statusText(a.okText))

@@ -165,8 +165,9 @@ struct PendingBar: Sendable, Equatable {
                 return .mismatch(text: "没生效 · 机器 \(Self.hhmm(mm)) 报的还是「\(valueLabel(p, liveVals[key]))」", key: key)
             }
             let at = p.resentAt ?? p.sentAt
-            // D207: the relay took it and runs it after the script now running; grey, no 「再发一次」 (staleResendKey)
-            if isQueued(p) { return .sent(text: Self.queuedText) }
+            // D207: the relay took it and runs it after the running game/shift; grey, no 「再发一次」 (staleResendKey).
+            // Show the relay's per-game receipt text when present (e.g. 「明日方舟」还在跑，排队等它跑完执行).
+            if let qText = queuedDisplayText(for: p) { return .sent(text: qText) }
             // sent while the machine was off past ntfy's 12 h: the machine will never read it (relay.信箱空窗); 「再发一次」
             // at once (staleResendKey) instead of 「已寄出 · 机器开机后生效」 until the 10 h mark
             if isLost(p) { return .sent(text: Self.lostText) }
@@ -180,18 +181,92 @@ struct PendingBar: Sendable, Equatable {
         return .applied(text: "已应用 \(Self.hhmm(a.at))")
     }
 
-    /// What happens to a sent change now (审查 B9: the bar always said 「机器开机后生效」, the row 「几秒内回执」 on any state
-    /// younger than 3 min, running or not). Machine on (heartbeat, or a state younger than Live.freshMs) and the fresh state
-    /// lists a script or game running → the relay holds the order until the run ends (relay change by 中继二, the 现在在跑
-    /// card's 「推迟到跑完再生效」); on and idle → a receipt within seconds; else → at the next boot.
-    var waitNote: String {
-        // the machine's `at` against ntfy's clock, not the phone's (Relay.serverNowMs, edge audit 3)
+    private static let procToScript: [String: String] = [
+        "MAA": "MAA", "dnplayer": "MAA",
+        "MaaEnd": "MaaEnd", "Endfield": "MaaEnd",
+        "OK-WW": "OK-WW", "ok-ww": "OK-WW", "Client-Win64-Shipping": "OK-WW", "Wuthering Waves": "OK-WW",
+    ]
+
+    /// Authoritative currently-running scripts & queue, using the same COS heartbeat freshness priority as StatusMapping.
+    func runningContext() -> (scripts: Set<String>, queue: String?) {
+        let live = Live.shared
+        let snapAt = relay.snapAt ?? 0
         let fresh = relay.snapAt.map { relay.serverNowMs() / 1000 - Double($0) < Live.freshMs / 1000 } ?? false
-        // one verb, 生效, in all three cases (「回执」 is the App's own word)
-        guard Live.shared.alive || fresh else { return "开机后生效" }
-        let running = fresh && !(relay.snap?["run"]?["在跑的"]?.array ?? []).isEmpty
-        return running ? "跑完再生效" : "几秒内生效"
+        if live.alive && live.hbRunAt >= snapAt && live.hbRunAt > 0 {
+            if let run = live.hbRun, let sc = run["script"]?.string, !sc.isEmpty {
+                let q = run["queue"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+                return ([Self.procToScript[sc] ?? sc], q)
+            }
+            return ([], nil)
+        }
+        guard (live.alive || fresh) && fresh else { return ([], nil) }
+        var scripts = Set<String>()
+        var queue: String? = nil
+        if let cur = relay.snap?["run"]?["当前"] {
+            if let sc = cur["script"]?.string, !sc.isEmpty { scripts.insert(Self.procToScript[sc] ?? sc) }
+            if let q = cur["queue"]?.string, !q.isEmpty { queue = q }
+        }
+        for n in (relay.snap?["run"]?["在跑的"]?.array ?? []).compactMap({ $0.string }) {
+            if let mapped = Self.procToScript[n] { scripts.insert(mapped) }
+        }
+        return (scripts, queue)
     }
+
+    /// The game script a PendingEdit targets ("MAA" / "MaaEnd" / "OK-WW"), or nil for shift/machine switches.
+    nonisolated static func targetScript(of p: PendingEdit) -> String? {
+        switch p.src {
+        case "master", "mas":
+            let o = p.owner.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let mapped = statusOwnerOf[o] { return mapped }
+            return o.isEmpty ? nil : o
+        case "wb":
+            return "OK-WW"
+        default:
+            return nil
+        }
+    }
+
+    /// Actions the relay executes immediately even while a script is running (channel.py).
+    private nonisolated static let immediateRelayActions: Set<String> = [
+        "skip_shutdown", "debug_mode", "alarm_hold", "echo_farm_stop", "echo_farm_until", "monthcard", "tacet_shots",
+    ]
+
+    /// Whether `p` targets a game or shift currently running on the machine (non-running games apply immediately).
+    func blockedByRunning(_ p: PendingEdit) -> Bool {
+        let ctx = runningContext()
+        guard !ctx.scripts.isEmpty else { return false }
+        if let sc = Self.targetScript(of: p) {
+            return ctx.scripts.contains(sc)
+        }
+        if p.src == "relay" {
+            let action = p.body?["action"]?.string ?? ""
+            if Self.immediateRelayActions.contains(action) { return false }
+            if action == "skip_today" || action == "unskip_today" {
+                guard let runningQ = ctx.queue, let targetQ = p.body?["queue"]?.string, !targetQ.isEmpty else { return true }
+                return statusCanonicalQueue(targetQ) == statusCanonicalQueue(runningQ)
+            }
+        }
+        return true
+    }
+
+    /// Per-item wait wording: edits to a non-running game apply immediately even while another game runs.
+    func waitNote(for edits: [PendingEdit]) -> String {
+        let fresh = relay.snapAt.map { relay.serverNowMs() / 1000 - Double($0) < Live.freshMs / 1000 } ?? false
+        guard Live.shared.alive || fresh else { return "开机后生效" }
+        let ctx = runningContext()
+        guard !ctx.scripts.isEmpty else { return "几秒内生效" }
+        let blocked = edits.filter { blockedByRunning($0) }
+        if !edits.isEmpty && blocked.isEmpty { return "几秒内生效" }
+        if !edits.isEmpty && blocked.count < edits.count { return "非在跑游戏几秒内生效，在跑游戏跑完再生效" }
+        if ctx.scripts.count == 1, let sc = ctx.scripts.first {
+            let name = StatusData.ownerName[sc] ?? sc
+            return "「\(name)」跑完再生效"
+        }
+        return "跑完再生效"
+    }
+
+    /// What happens to the currently waiting changes now.
+    var waitNote: String { waitNote(for: Array(items.values)) }
 
     /// pending.js:58: no receipt for more than 10 h since the last send (the resend when there is one).
     nonisolated static func isStale(_ p: PendingEdit) -> Bool {
@@ -248,15 +323,34 @@ struct PendingBar: Sendable, Equatable {
     var bar: PendingBar? {
         let n = items.count
         guard n > 0 else { return nil }
-        let bad = items.values.filter { $0.mismatchAt != nil }.count
+        // Only genuine machine rejections turn the bar red; `elsewhere == true` was changed elsewhere (shown grey, no resend).
+        let bad = items.values.filter { $0.mismatchAt != nil && $0.elsewhere != true }.count
+        let elsewhere = items.values.filter { $0.mismatchAt != nil && $0.elsewhere == true }.count
         let lost = items.values.filter { isLost($0) }.count
-        // D207: every waiting item queued behind the run says so; a mix keeps the B9 wording (waitNote)
-        let queued = bad == 0 && lost == 0 && items.values.allSatisfy { isQueued($0) }
-        let text = bad > 0
-            ? "\(bad) 项改动机器没接受（见红字）" + (n - bad > 0 ? "，另 \(n - bad) 项还在等回执" : "")
-            : lost > 0 ? "\(lost) 项改动机器没收到（关机超过 12 小时），要的话点「再发一次」"
+        let active = items.values.filter { $0.mismatchAt == nil && !isLost($0) }
+        let queuedTexts = active.compactMap { queuedDisplayText(for: $0) }
+        let text: String
+        if bad > 0 {
+            text = "\(bad) 项改动机器没接受（见红字）" + (n - bad > 0 ? "，另 \(n - bad) 项还在等回执" : "")
+        } else if lost > 0 {
+            text = "\(lost) 项改动机器没收到（关机超过 12 小时），要的话点「再发一次」"
                 + (n - lost > 0 ? "，另 \(n - lost) 项还在等回执" : "")
-            : queued ? "\(n) 项改动\(Self.queuedText)" : "\(n) 项改动已寄给机器 · \(waitNote)"
+        } else if elsewhere > 0 {
+            text = "\(elsewhere) 项改动已在别处修改" + (n - elsewhere > 0 ? "，另 \(n - elsewhere) 项还在等回执" : "")
+        } else if queuedTexts.count == n {
+            let unique = Set(queuedTexts)
+            if unique.count == 1, let only = unique.first {
+                text = only == Self.queuedText ? "\(n) 项改动\(Self.queuedText)"
+                    : (n == 1 ? only : "\(n) 项改动 · \(only)")
+            } else {
+                text = "\(n) 项改动\(Self.queuedText)"
+            }
+        } else if !queuedTexts.isEmpty {
+            let rest = active.filter { !isQueued($0) }
+            text = "\(queuedTexts.count) 项排队中，另 \(rest.count) 项已寄出 · \(waitNote(for: rest))"
+        } else {
+            text = "\(n) 项改动已寄给机器 · \(waitNote(for: active))"
+        }
         return PendingBar(text: text, hasMismatch: bad > 0)
     }
 
@@ -316,23 +410,40 @@ struct PendingBar: Sendable, Equatable {
         receipts(for: p).contains { $0["queued"]?.truthy != true }
     }
 
-    /// 「排队中 · 跑完执行」 under a row and in the bar.
+    /// Fallback label when a queued receipt carries no per-game text.
     static let queuedText = "排队中 · 跑完执行"
 
-    /// D207: the relay queued this change behind the running script — a queued receipt of its action sent at or after its
-    /// (re)send, and no final receipt (same action and `sent`, without `queued`) yet. The final one then goes through
-    /// reconcile like any receipt.
-    func isQueued(_ p: PendingEdit) -> Bool {
+    /// The active queued receipt for `p` (queued == true with no matching final receipt yet), or nil.
+    func queuedReceipt(for p: PendingEdit) -> JSONValue? {
         let rs = receipts(for: p)
-        return rs.contains { q in
+        return rs.last { q in
             guard q["queued"]?.truthy == true else { return false }
             return !rs.contains { $0["queued"]?.truthy != true && Self.sameSend($0, q) }
         }
     }
 
-    /// Two receipts answer the same press: the same send second and target when the relay wrote them (modes.py
-    /// add_receipt "ts" / "target", relay-opt-round6-1108 R6-04), else the same 「MM-dd HH:mm」 `sent`, as before.
+    /// D207: the relay queued this change behind the running game/shift — a queued receipt with no final receipt yet.
+    func isQueued(_ p: PendingEdit) -> Bool {
+        queuedReceipt(for: p) != nil
+    }
+
+    /// Per-item queued display text: prefers the relay receipt's specific per-game wording (e.g. 「明日方舟」还在跑，排队等它跑完执行)
+    /// and falls back to `Self.queuedText` for generic/legacy receipts.
+    func queuedDisplayText(for p: PendingEdit) -> String? {
+        guard let q = queuedReceipt(for: p) else { return nil }
+        let msg = (q["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if msg.isEmpty || msg == "排队中" || msg == "排队中，这一趟跑完执行" {
+            return Self.queuedText
+        }
+        return msg.contains("排队") ? msg : "排队中 · \(msg)"
+    }
+
+    /// Two receipts answer the same press: exact `cmd_id` when both carry it, else the same send second and target
+    /// (modes.py add_receipt "ts" / "target", R6-04), else the same 「MM-dd HH:mm」 `sent`.
     static func sameSend(_ a: JSONValue, _ b: JSONValue) -> Bool {
+        if let ca = a["cmd_id"]?.string, !ca.isEmpty, let cb = b["cmd_id"]?.string, !cb.isEmpty {
+            return ca == cb
+        }
         if let ta = a["ts"]?.strictNumber, let tb = b["ts"]?.strictNumber {
             return ta == tb && (a["target"]?.string ?? "") == (b["target"]?.string ?? "")
         }

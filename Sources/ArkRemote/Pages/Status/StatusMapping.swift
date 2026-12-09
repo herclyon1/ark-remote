@@ -219,6 +219,7 @@ extension StatusData {
         let todayBeijing = statusBeijingToday()
         var extSkip: [String: (runsToday: Bool, ts: Int)] = [:]
         var extSkipShutdown: (on: Bool, ts: Int)? = nil
+        var extDebugMode: (on: Bool, ts: Int)? = nil
         for qc in relay.queuedCmds where qc.ts > snapAt {
             let act = qc.body["action"]?.string ?? ""
             if act == "skip_today" {
@@ -233,8 +234,12 @@ extension StatusData {
             } else if act == "skip_shutdown" {
                 let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
                 extSkipShutdown = (!off, qc.ts)
+            } else if act == "debug_mode" {
+                let off = qc.body["off"]?.bool == true || qc.body["on"]?.bool == false
+                extDebugMode = (!off, qc.ts)
             }
         }
+        let extWaitWord = live.alive ? "即将生效" : "开机生效"
         var blocks: [StatusPlanBlock] = []
         var foot: [String] = []
         if let rawBlocks = snap?["plan_blocks"]?.array, !rawBlocks.isEmpty {
@@ -317,7 +322,7 @@ extension StatusData {
                 } else if let ext = extSkip[q.name], ext.runsToday != on {
                     blocks[i].runsToday = ext.runsToday
                     if tag(pending, id) == nil {
-                        d.switchTags[id] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · 开机生效", again: false)
+                        d.switchTags[id] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · \(extWaitWord)", again: false)
                     }
                 } else {
                     blocks[i].runsToday = on
@@ -497,7 +502,7 @@ extension StatusData {
         } else if let ext = extSkipShutdown, ext.on != skipLive {
             d.skipShutdown = ext.on
             if tag(pending, StatusSwitchID.skipShutdown) == nil {
-                d.switchTags[StatusSwitchID.skipShutdown] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · 开机生效", again: false)
+                d.switchTags[StatusSwitchID.skipShutdown] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · \(extWaitWord)", again: false)
             }
         } else {
             d.skipShutdown = skipLive
@@ -505,7 +510,17 @@ extension StatusData {
         let dbg = relayObj?["调试模式"]
         let dbgLive = dbg?.truthy ?? false
         if record { pending.liveVals[StatusSwitchID.debugMode] = .bool(dbgLive) }
-        let dbgShown = pending.shownValue(for: StatusSwitchID.debugMode)?.truthy ?? dbgLive
+        let dbgShown: Bool
+        if let localShown = pending.shownValue(for: StatusSwitchID.debugMode)?.truthy {
+            dbgShown = localShown
+        } else if let ext = extDebugMode, ext.on != dbgLive {
+            dbgShown = ext.on
+            if tag(pending, StatusSwitchID.debugMode) == nil {
+                d.switchTags[StatusSwitchID.debugMode] = .sent("别处 \(Pending.hhmm(ext.ts)) 已发 · \(extWaitWord)", again: false)
+            }
+        } else {
+            dbgShown = dbgLive
+        }
         // "" = on, until not reported yet. The relay's "YYYY-MM-DD HH:MM" is Beijing (modes.py:217): shown on the phone's
         // clock with the day (「明天 09:30」), as the page's other times (审查 A1 / B4)
         d.debugModeUntil = dbgShown ? (dbgLive ? localClock(fromMachineFull: dbg?.jsString ?? "") : "") : nil

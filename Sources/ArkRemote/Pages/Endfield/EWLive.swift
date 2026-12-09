@@ -156,11 +156,21 @@ func ewTags(game: String, master: EWMaster, edits: [String: EWEdit]) -> [String:
     return out
 }
 
+/// Updates `Pending.shared.liveVals` for `game`'s master config, clearing any stale paths missing from this snapshot
+/// (e.g. unreadable master) so `reconcile()` never compares a sent edit against an older snapshot's cached value.
+@MainActor
+func ewUpdateLiveVals(game: String, master: EWMaster, extra: [String: JSONValue] = [:]) {
+    let prefix = "master|\(game)|"
+    let stale = Pending.shared.liveVals.keys.filter { $0.hasPrefix(prefix) && master.values[String($0.dropFirst(prefix.count))] == nil }
+    for k in stale { Pending.shared.liveVals[k] = nil }
+    for (path, v) in master.values { Pending.shared.liveVals[prefix + path] = v.json }
+    for (k, v) in extra { Pending.shared.liveVals[k] = v }
+}
+
 /// Pending's receipt check reads the machine's value of every sent field (view.js render: `liveVals[id] = val`).
 @MainActor
 func ewSyncLive(game: String, master: EWMaster, extra: [String: JSONValue] = [:]) {
-    for (path, v) in master.values { Pending.shared.liveVals["master|\(game)|\(path)"] = v.json }
-    for (k, v) in extra { Pending.shared.liveVals[k] = v }
+    ewUpdateLiveVals(game: game, master: master, extra: extra)
     Pending.shared.reconcile()
 }
 

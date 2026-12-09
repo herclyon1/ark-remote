@@ -468,7 +468,7 @@ struct StatusPage: View {
                 Spacer()
                 Text(run.shiftEtaText(at: now)).font(.footnote)
             }
-            Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
+            Text("改「\(run.name)」设置会等它跑完生效，改其他游戏立即生效").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -496,7 +496,7 @@ struct StatusPage: View {
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(data.busy.joined(separator: "、"))
-                        Text("这时改设置会被推迟到跑完再生效").font(.footnote).foregroundStyle(.secondary)
+                        Text("改正在跑的游戏会等它跑完生效，改其他游戏立即生效").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }

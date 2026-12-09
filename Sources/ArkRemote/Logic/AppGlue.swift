@@ -107,12 +107,15 @@ import SwiftUI
         // again). Filled here from the same state, as each tab's sync does (EndfieldTab / WuwaTab sync, ArknightsTab.refresh).
         let snap = Relay.shared.snap
         for game in [EndfieldTab.game, WuwaTab.game] {   // EWMaster.live: decoded once per snapshot, shared with the tabs
-            for (path, v) in EWMaster.live(game).values { Pending.shared.liveVals["master|\(game)|\(path)"] = v.json }
+            ewUpdateLiveVals(game: game, master: EWMaster.live(game))
         }
-        Pending.shared.liveVals[WuwaTab.tacetKey] = .bool(relay?["无音区截图"]?.truthy ?? false)
+        if let relay {
+            Pending.shared.liveVals[WuwaTab.tacetKey] = .bool(relay["无音区截图"]?.truthy ?? false)
+        }
         let ark = ArknightsBridge(snap: snap, queue: d.string(forKey: "ark-remote-cfg-queue") ?? "",
                                   lastGoodMaster: ArknightsBridge.lastGoodMaster(), lastGoodConfig: ArknightsBridge.lastGoodConfig())
         Pending.shared.liveVals.merge(ark.liveVals) { _, new in new }
+        for id in ark.staleIDs { Pending.shared.liveVals[id] = nil }   // unreadable copy: drop stale liveVals so reconcile never misfires red
     }
 
     /// visibilitychange → visible (also the boot sequence).

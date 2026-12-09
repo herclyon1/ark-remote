@@ -240,4 +240,92 @@ import XCTest
         XCTAssertEqual(d.plan.map(\.queueName), ["早班", "晚班"])
         XCTAssertEqual(d.plan.map(\.after), ["跑完自动关机", "跑完自动关机"])
     }
+
+    /// Per-game relay execution (12-09): while MAA runs, editing OK-WW/MaaEnd says 「几秒内生效」 (never blanket 「跑完再生效」),
+    /// only MAA edits show running-game wait; queued receipts display per-game text instead of blanket 「排队中 · 跑完执行」;
+    /// and a COS heartbeat with `run: null` immediately clears stale `snap.run.在跑的`.
+    func testPerGameWaitNoteAndQueuedReceiptText() {
+        let now = nowSec()
+        let r = Relay.shared
+        let live = Live.shared
+        let oldAlive = live.alive, oldHbRun = live.hbRun, oldHbRunAt = live.hbRunAt
+        defer { live.alive = oldAlive; live.hbRun = oldHbRun; live.hbRunAt = oldHbRunAt }
+
+        live.alive = true
+        live.hbRun = .object(["script": .string("MAA"), "name": .string("明日方舟"), "queue": .string("早班"), "started": .int(now - 60)])
+        live.hbRunAt = now
+        r.snap = .object([
+            "at": .int(now - 10),
+            "run": .object(["在跑的": .array([.string("MAA")]), "当前": .object(["script": .string("MAA"), "queue": .string("早班")])]),
+            "relay": .object(["最近指令": .array([])]),
+        ])
+
+        let p = Pending(relay: r)
+        let wwEdit = PendingEdit(label: "鸣潮 · 无音区", src: "master", owner: "OK-WW", path: "DailyTask.json/Which Tacet Suppression to Farm",
+                                 from: .int(1), to: .int(2), sentAt: now, cmdId: "cid-ww")
+        let arkEdit = PendingEdit(label: "方舟 · 关卡", src: "mas", owner: "MAA", path: "Info.Stage",
+                                  from: .string("1-7"), to: .string("DS-2"), sentAt: now, cmdId: "cid-ark")
+
+        // Editing OK-WW while MAA runs -> applies immediately!
+        p.items = ["ww": wwEdit]
+        XCTAssertFalse(p.blockedByRunning(wwEdit))
+        XCTAssertEqual(p.waitNote, "几秒内生效")
+
+        // Editing MAA while MAA runs -> waits on 明日方舟.
+        p.items = ["ark": arkEdit]
+        XCTAssertTrue(p.blockedByRunning(arkEdit))
+        XCTAssertEqual(p.waitNote, "「明日方舟」跑完再生效")
+
+        // Mixed pending items: per-game queued receipt text on MAA + immediate wait note for OK-WW.
+        let arkQueued: JSONValue = .object([
+            "action": .string("set_config"), "ok": .bool(true),
+            "text": .string("「明日方舟」还在跑，排队等它跑完执行"),
+            "at": .string("12-09 09:10"), "ts": .int(now), "cmd_id": .string("cid-ark"), "queued": .bool(true),
+        ])
+        r.snap = .object([
+            "at": .int(now),
+            "run": .object(["在跑的": .array([.string("MAA")])]),
+            "relay": .object(["最近指令": .array([arkQueued])]),
+        ])
+        p.items = ["ark": arkEdit, "ww": wwEdit]
+        if case .sent(let txt) = p.tag(for: "ark") {
+            XCTAssertEqual(txt, "「明日方舟」还在跑，排队等它跑完执行")
+        } else {
+            XCTFail("expected per-game queued tag for ark")
+        }
+        XCTAssertEqual(p.bar?.text, "1 项排队中，另 1 项已寄出 · 几秒内生效")
+
+        // When only MAA edit remains queued, bar displays the specific per-game text.
+        p.items = ["ark": arkEdit]
+        XCTAssertEqual(p.bar?.text, "「明日方舟」还在跑，排队等它跑完执行")
+
+        // Once COS heartbeat reports run ended (hbRun = nil at newer hbRunAt), stale snap.run.在跑的 no longer blocks MAA waitNote.
+        live.hbRun = nil
+        live.hbRunAt = now + 5
+        r.snap = .object(["at": .int(now), "run": .object(["在跑的": .array([.string("MAA")])]), "relay": .object(["最近指令": .array([])])])
+        XCTAssertFalse(p.blockedByRunning(arkEdit))
+        XCTAssertEqual(p.waitNote, "几秒内生效")
+    }
+
+    /// `elsewhere == true` is shown grey (not red) and must not turn the top PendingBar red with 「机器没接受（见红字）」.
+    func testElsewhereMismatchDoesNotShowRedBar() {
+        let now = nowSec()
+        let p = Pending(relay: .shared)
+        var e = master("AutoEssence/AutoEssenceMenu", sentAt: now - 10)
+        e.mismatchAt = now
+        e.elsewhere = true
+        p.items = ["k": e]
+        XCTAssertEqual(p.bar?.hasMismatch, false)
+        XCTAssertEqual(p.bar?.text, "1 项改动已在别处修改")
+    }
+
+    /// Unreadable master config clears stale liveVals for that game so reconcile never misfires against an earlier snapshot.
+    func testEwUpdateLiveValsClearsStaleKeysOnUnreadableMaster() {
+        let p = Pending.shared
+        let oldLive = p.liveVals
+        defer { p.liveVals = oldLive }
+        p.liveVals["master|MaaEnd|AutoEssence/Mode"] = .string("old")
+        ewUpdateLiveVals(game: "MaaEnd", master: EWMaster())
+        XCTAssertNil(p.liveVals["master|MaaEnd|AutoEssence/Mode"])
+    }
 }

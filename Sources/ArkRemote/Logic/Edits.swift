@@ -176,6 +176,7 @@ enum EWSave {
         #endif
         var left = edits
         var sent = 0
+        var lastSentServerSec: Int? = nil
         var failed: Error? = nil
         // view.js:2964-2973: everything that is not a switch or 周本 is a config field — set_master for a master copy
         // (终末地 / 鸣潮 / 方舟 基建 and 奖励), set_config for AUTO-MAS (方舟 「明日方舟」, src "mas").
@@ -191,6 +192,7 @@ enum EWSave {
                 // it is never older than sentAt (taken after the reply, a fast machine's `at` of second T read as
                 // older than a sentAt of T + 1 and that state was skipped; app-opt-round7-1108 R7-01).
                 let sentAt = nowSec()
+                lastSentServerSec = safeInt(relay.serverNowMs() / 1000) ?? sentAt
                 let receipt = try await relay.send(body)
                 sent += 1
                 left[k] = nil
@@ -207,6 +209,7 @@ enum EWSave {
                 let body = Pending.skipDayNow(raw)
                 do {
                     let sentAt = nowSec()   // before the POST, as above (R7-01)
+                    lastSentServerSec = safeInt(relay.serverNowMs() / 1000) ?? sentAt
                     let receipt = try await relay.send(body)
                     sent += 1
                     left[k] = nil
@@ -224,6 +227,7 @@ enum EWSave {
                 let idx = n == 0 ? 1 : n
                 let body: JSONValue = .object(["action": .string("weekly_boss"), "index": .int(idx)])
                 let sentAt = nowSec()   // before the POST, as above (R7-01)
+                lastSentServerSec = safeInt(relay.serverNowMs() / 1000) ?? sentAt
                 let receipt = try await relay.send(body)
                 sent += wb.count
                 for k in wb {
@@ -244,8 +248,9 @@ enum EWSave {
                 : "一项都没发出去（\(Live.why(failed))）。改动还在页面上，可以再按一次保存。"
         }
         // view.js:2455-2457: ask the machine once, 2 s later, for a state reported after the send. One request, no loop.
+        // Use the pre-send server clock timestamp so a fast machine reply from the send's own second is accepted immediately.
         if sent > 0 {
-            let after = nowSec()
+            let after = lastSentServerSec ?? (safeInt(relay.serverNowMs() / 1000) ?? nowSec())
             Task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 await Live.shared.ping(minAt: after)
