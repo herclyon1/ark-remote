@@ -390,4 +390,37 @@ import XCTest
         XCTAssertEqual(clear.body["action"]?.string, "alarm_hold")
         XCTAssertEqual(clear.body["off"]?.bool, true)
     }
+
+    /// Empty `{}` or `null` or `{"on": false}` for `relay.故障留机` must NEVER show a phantom alarm hold card.
+    func testEmptyOrInactiveAlarmHoldDoesNotShowLock() throws {
+        let guardState = SharedStateGuard()
+        defer { guardState.restore() }
+        let baseSnap = try Self.snap()
+        for (label, holdVal) in [
+            ("empty object {}", JSONValue.object([:])),
+            ("null", JSONValue.null),
+            ("explicit off", JSONValue.object(["on": .bool(false), "原因": .string("已解除")])),
+            ("empty array", JSONValue.array([])),
+        ] {
+            var root = baseSnap.object ?? [:]
+            var relayObj = root["relay"]?.object ?? [:]
+            relayObj["故障留机"] = holdVal
+            root["relay"] = .object(relayObj)
+            Relay.shared.snap = .object(root)
+            Relay.shared.queuedCmds = []
+            let d = StatusData.from(relay: Relay.shared, live: Live.shared, stamina: StaminaStore.shared, pending: Pending.shared,
+                                    currentQueue: "早班", estopAt: 0, now: Self.machineAt("09:15"))
+            XCTAssertNil(d.alarmHoldReason, "Case '\(label)' must not display alarm hold")
+        }
+        // Positive case: explicit on=true with reason & until shows the hold card.
+        var root = baseSnap.object ?? [:]
+        var relayObj = root["relay"]?.object ?? [:]
+        relayObj["故障留机"] = .object(["on": .bool(true), "原因": .string("模拟器异常"), "到": .string("2026-12-10 21:10")])
+        root["relay"] = .object(relayObj)
+        Relay.shared.snap = .object(root)
+        Relay.shared.queuedCmds = []
+        let dOn = StatusData.from(relay: Relay.shared, live: Live.shared, stamina: StaminaStore.shared, pending: Pending.shared,
+                                  currentQueue: "早班", estopAt: 0, now: Self.machineAt("09:15"))
+        XCTAssertTrue((dOn.alarmHoldReason ?? "").contains("模拟器异常"), String(describing: dOn.alarmHoldReason))
+    }
 }

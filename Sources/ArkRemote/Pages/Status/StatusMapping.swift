@@ -348,14 +348,14 @@ extension StatusData {
             if let s = rawHold.string, !s.isEmpty {
                 d.alarmHoldReason = s
             } else if let obj = rawHold.object {
-                let isOn = obj["on"]?.bool ?? obj["active"]?.bool ?? true
+                let reason = obj["reason"]?.string ?? obj["原因"]?.string ?? ""
+                let until = obj["until"]?.string ?? obj["到"]?.string ?? ""
+                let isOn = obj["on"]?.bool ?? obj["active"]?.bool ?? (!reason.isEmpty || !until.isEmpty)
                 if isOn {
-                    let reason = obj["reason"]?.string ?? obj["原因"]?.string ?? ""
-                    let until = obj["until"]?.string ?? obj["到"]?.string ?? ""
                     let parts = [reason, until.isEmpty ? "" : "至 \(localClock(fromMachineFull: until))"].filter { !$0.isEmpty }
                     d.alarmHoldReason = parts.isEmpty ? "机器已开启故障留机锁，暂时不会自动关机" : parts.joined(separator: " · ")
                 }
-            } else {
+            } else if rawHold.bool == true {
                 d.alarmHoldReason = "机器已开启故障留机锁，暂时不会自动关机"
             }
         }
