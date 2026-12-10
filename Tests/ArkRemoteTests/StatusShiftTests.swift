@@ -423,4 +423,41 @@ import XCTest
                                   currentQueue: "早班", estopAt: 0, now: Self.machineAt("09:15"))
         XCTAssertTrue((dOn.alarmHoldReason ?? "").contains("模拟器异常"), String(describing: dOn.alarmHoldReason))
     }
+
+    /// 2026-12-10: raw English internal task IDs in `steps` (e.g. from older heartbeat) must translate to Chinese,
+    /// deduplicate against already-completed Chinese rows, and recompute accurate `stepIdx`/`stepTotal`.
+    func testRunStepsTranslateEnglishIdsAndDeduplicate() throws {
+        let raw = try JSONValue.parse("""
+            {
+              "script": "MaaEnd",
+              "name": "终末地",
+              "started": 1796867000,
+              "est_sec": 3600,
+              "at": 1796868100,
+              "step": "采集",
+              "step_idx": 13,
+              "step_total": 29,
+              "steps": [
+                {"title": "领奖励", "status": "done", "detail": "赠送干员礼物", "at": 1796867460},
+                {"title": "基建", "status": "done", "detail": "装备制造", "at": 1796867480},
+                {"title": "基质分解回收", "status": "done", "detail": "", "at": 1796868000},
+                {"title": "刷体力", "status": "done", "detail": "基质（源石研究园）", "at": 1796868050},
+                {"title": "GiftOperator", "status": "pending", "detail": "", "at": 0},
+                {"title": "GearAssembly", "status": "pending", "detail": "", "at": 0},
+                {"title": "DecomposeWeaponEssence", "status": "pending", "detail": "", "at": 0},
+                {"title": "AutoEssence", "status": "pending", "detail": "", "at": 0},
+                {"title": "AutoCollect", "status": "running", "detail": "", "at": 1796868090},
+                {"title": "DailyRewards", "status": "pending", "detail": "", "at": 0}
+              ]
+            }
+            """)
+        let run = try XCTUnwrap(statusActiveRun(from: raw))
+        XCTAssertEqual(run.steps.count, 6, "4 done + 1 running + 1 pending; 4 duplicate English IDs removed")
+        XCTAssertEqual(run.stepIdx, 5)
+        XCTAssertEqual(run.stepTotal, 6)
+        XCTAssertFalse(run.steps.contains(where: { $0.title == "GiftOperator" || $0.title == "AutoCollect" || $0.title == "DailyRewards" }))
+        XCTAssertEqual(run.steps.map(\.title), ["领奖励", "基建", "基质分解回收", "刷体力", "采集", "领奖励"])
+        XCTAssertEqual(run.steps[4].status, .running)
+        XCTAssertEqual(run.steps[5].detail, "日常奖励领取")
+    }
 }

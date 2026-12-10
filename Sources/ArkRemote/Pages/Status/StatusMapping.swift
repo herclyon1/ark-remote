@@ -42,6 +42,121 @@ func statusWhenFull(_ stamp: String?) -> String {
     return "\(name) \(parts[1]) 回满"
 }
 
+/// Fallback Chinese mapping for raw internal task IDs across all 3 games (guarding old heartbeats / offline snapshots).
+private let statusRawStepAlias: [String: (String, String)] = [
+    // MaaEnd (终末地)
+    "GiftOperator": ("领奖励", "赠送干员礼物"),
+    "GearAssembly": ("基建", "装备制造"),
+    "VisitFriends": ("拜访好友", ""),
+    "DijiangRewards": ("基建", "任务"),
+    "CreditShopping": ("信用点购物", ""),
+    "CreditShoppingN2": ("信用点购物", ""),
+    "DeliveryJobs": ("转交委托", ""),
+    "SellProduct": ("据点交易", ""),
+    "OutpostTrading": ("据点交易", ""),
+    "EnvironmentMonitoring": ("环境监测", ""),
+    "AutoStockpile": ("自动囤货", ""),
+    "AutoSell": ("售卖弹性物资", ""),
+    "AutoStockStaple": ("购买稳定物资", ""),
+    "ProtocolSpace": ("刷体力", "协议空间"),
+    "TrialOfSwordmancy": ("选剑演武", ""),
+    "DecomposeWeaponEssence": ("基质分解回收", ""),
+    "EssenceFilter": ("基质筛选锁定", ""),
+    "AutoEssence": ("刷体力", "基质"),
+    "AutoCollect": ("采集", ""),
+    "DailyRewards": ("领奖励", "日常奖励领取"),
+    "UmbralMonument": ("周本", "影拓丰碑"),
+    "WarEcho": ("周本", "战争回响"),
+    "ArenaOfGames": ("百趣演武", ""),
+    "AutoEcoFarm": ("生态农场", ""),
+    "ResourceRecycleStation": ("资源回收站", ""),
+    "ClaimSimulationRewards": ("领奖励", "领取模拟空间奖励"),
+    "AutoDailyMission": ("领奖励", "自动日常任务"),
+    "ExclusionZoneRebuilding": ("重建禁区", ""),
+    "ReceiveProdManual": ("领奖励", "简制手册领取"),
+    "StashBackpack": ("背包存取与补给", ""),
+    "SanityExtractor": ("刷体力", "萃取理智"),
+    "CloseGame": ("收尾退出", ""),
+    "CloseGamePC": ("收尾退出", ""),
+    // MAA (明日方舟)
+    "StartUp": ("启动登录", ""),
+    "Fight": ("刷体力", ""),
+    "Infrast": ("基建", "换班"),
+    "Recruit": ("公招", ""),
+    "Mall": ("基建", "信用商店"),
+    "Award": ("领奖励", ""),
+    "Annihilation": ("周本", "剿灭"),
+    "CloseDown": ("收尾退出", ""),
+    "Closedown": ("收尾退出", ""),
+    "Roguelike": ("肉鸽", ""),
+    "ReclamationAlgorithm": ("生息演算", ""),
+    "Depot": ("基建", "仓库识别"),
+    "OperBox": ("基建", "干员识别"),
+    // OK-WW (鸣潮)
+    "ForgeryTask": ("刷体力", "凝素领域"),
+    "TacetTask": ("刷体力", "无音区"),
+    "NightmareNestTask": ("刷聚落", ""),
+    "FarmEchoTask": ("周本", "战歌重奏"),
+    "GardenTask": ("周常乐园", ""),
+    "CultivationTask": ("刷体力", "养成副本"),
+    "SimulationTask": ("刷体力", "模拟领域"),
+]
+
+private func statusStepCanonicalKey(title: String, detail: String) -> String {
+    let baseDetail: String
+    if let r = detail.range(of: "（") {
+        baseDetail = String(detail[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+    } else {
+        baseDetail = detail.trimmingCharacters(in: .whitespaces)
+    }
+    return "\(title.trimmingCharacters(in: .whitespaces))|\(baseDetail)"
+}
+
+private func statusStepStateRank(_ st: StatusRunStepState) -> Int {
+    switch st {
+    case .done: return 3
+    case .running: return 2
+    case .pending: return 1
+    }
+}
+
+/// Normalizes and deduplicates raw subtask rows so raw English IDs and duplicate pending rows never appear in UI.
+func statusNormalizeRunSteps(_ rawItems: [JSONValue]) -> [StatusRunStep] {
+    var out: [StatusRunStep] = []
+    var indexByKey: [String: Int] = [:]
+    for item in rawItems {
+        guard let rawTitle = item["title"]?.string, !rawTitle.isEmpty else { continue }
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("__MXU_") { continue }
+        let rawDetail = (item["detail"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let mapped = statusRawStepAlias[trimmed]
+        let title = mapped?.0 ?? trimmed
+        var detail = rawDetail.isEmpty ? (mapped?.1 ?? "") : rawDetail
+        detail = detail.replacingOccurrences(of: "无音区（无音区·", with: "无音区（")
+                       .replacingOccurrences(of: "凝素领域（凝素领域·", with: "凝素领域（")
+        let st = StatusRunStepState(rawValue: item["status"]?.string ?? "") ?? .pending
+        let t = max(0, safeInt(item["at"]?.strictNumber) ?? 0)
+        let key = statusStepCanonicalKey(title: title, detail: detail)
+        if let prevIdx = indexByKey[key] {
+            var prev = out[prevIdx]
+            if statusStepStateRank(st) > statusStepStateRank(prev.status) {
+                prev.status = st
+            }
+            if detail.count > prev.detail.count {
+                prev.detail = detail
+            }
+            if t > prev.at {
+                prev.at = t
+            }
+            out[prevIdx] = prev
+        } else {
+            indexByKey[key] = out.count
+            out.append(StatusRunStep(order: out.count, title: title, status: st, detail: detail, at: t))
+        }
+    }
+    return out
+}
+
 /// Parses `hb.json.run` or `snap.run.当前` into a `StatusActiveRun` when valid.
 func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
     guard let raw, let script = raw["script"]?.string, !script.isEmpty else { return nil }
@@ -55,8 +170,8 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
     let qTotal = safeInt(raw["q_total"]?.strictNumber) ?? 0
     let qNext = (raw["q_next"]?.array ?? []).compactMap { $0.string }
     let step = raw["step"]?.string ?? ""
-    let stepIdx = safeInt(raw["step_idx"]?.strictNumber) ?? 0
-    let stepTotal = safeInt(raw["step_total"]?.strictNumber) ?? 0
+    let rawStepIdx = safeInt(raw["step_idx"]?.strictNumber) ?? 0
+    let rawStepTotal = safeInt(raw["step_total"]?.strictNumber) ?? 0
     let stepAt = safeInt(raw["step_at"]?.strictNumber) ?? 0
     let segments: [StatusRunSegment] = (raw["segments"]?.array ?? []).enumerated().compactMap { idx, item in
         guard let sc = item["script"]?.string, !sc.isEmpty else { return nil }
@@ -67,12 +182,17 @@ func statusActiveRun(from raw: JSONValue?) -> StatusActiveRun? {
         let sEl = max(0, safeInt(item["elapsed_sec"]?.strictNumber) ?? 0)
         return StatusRunSegment(order: idx, script: sc, name: nm, status: st, estSec: sEst, actualSec: sAct, elapsedSec: sEl)
     }
-    let steps: [StatusRunStep] = (raw["steps"]?.array ?? []).enumerated().compactMap { idx, item in
-        guard let title = item["title"]?.string, !title.isEmpty else { return nil }
-        let st = StatusRunStepState(rawValue: item["status"]?.string ?? "") ?? .pending
-        let det = item["detail"]?.string ?? ""
-        let t = max(0, safeInt(item["at"]?.strictNumber) ?? 0)
-        return StatusRunStep(order: idx, title: title, status: st, detail: det, at: t)
+    let steps = statusNormalizeRunSteps(raw["steps"]?.array ?? [])
+    let stepIdx: Int
+    let stepTotal: Int
+    if !steps.isEmpty {
+        let doneCount = steps.filter { $0.status == .done }.count
+        let hasRunning = steps.contains(where: { $0.status == .running })
+        stepIdx = doneCount + (hasRunning ? 1 : 0)
+        stepTotal = steps.count
+    } else {
+        stepIdx = rawStepIdx
+        stepTotal = rawStepTotal
     }
     return StatusActiveRun(script: script, name: name, startedAt: started, estSec: est, reportedAt: at, procs: procs,
                            queue: queue, qIdx: qIdx, qTotal: qTotal, qNext: qNext,
