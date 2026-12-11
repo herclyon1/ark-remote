@@ -139,7 +139,7 @@ func statusNormalizeRunSteps(_ rawItems: [JSONValue]) -> [StatusRunStep] {
         let key = statusStepCanonicalKey(title: title, detail: detail)
         if let prevIdx = indexByKey[key] {
             var prev = out[prevIdx]
-            if statusStepStateRank(st) > statusStepStateRank(prev.status) {
+            if st == .running || (prev.status != .running && statusStepStateRank(st) > statusStepStateRank(prev.status)) {
                 prev.status = st
             }
             if detail.count > prev.detail.count {
